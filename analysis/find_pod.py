@@ -3,7 +3,7 @@ Find a lost pod: this computer beeps when the pod moves.
 
     python find_pod.py                          # the first BarPod found; Ctrl+C once it's in your hand
     python find_pod.py --address=EF:D6:D5:3A:30:27 --seconds=600
-    python find_pod.py --selftest               # the motion detector on made-up samples, no hardware
+    python find_pod.py --selftest               # the detector on made-up samples, the rest on the simulated pod
 
 The pod has no buzzer, and at room range its signal strength says little. So this connects over
 Bluetooth, starts a stream and beeps the moment the pod's own IMU feels a touch: pat or lift each
@@ -156,11 +156,12 @@ async def listen(target, give_up):
                 say(f"  still listening ({det.hits} hit(s) so far)")
         if not down.is_set():                       # our own end: release the hold (docs/ble.md 6)
             try:
-                await s.write(pl.REG_CTRL, bytes([pl.OP_STOP]), timeout=2)
+                st = await s.write(pl.REG_CTRL, bytes([pl.OP_STOP]), timeout=2)
                 await s.close()                     # BYE
                 await asyncio.sleep(0.2)
-            except crp.CrpError:
-                pass                                # the link went just now: nothing to release it over
+                say(f"released the pod (STOP answered {crp.STATUS_NAMES.get(st, st)}): it sleeps after 10 min of rest again")
+            except crp.CrpError as e:               # the link went just now: nothing to release it over
+                say(f"couldn't release the pod's hold ({e}); it clears at the pod's next sleep")
     finally:
         try:
             await link.close()
@@ -243,6 +244,24 @@ def selftest():
         d3.feed(s)
     later = [d3.feed(rest((BASE_N + k) / 210)) for k in range(600)]
     check(not any(later) and abs(d3.g - 10.11) < 0.05, f"a nudge during the first second doesn't spoil the rest levels (|a| {d3.g:.2f}, no false motion after)")
+
+    # the whole path on the simulated pod (log_ble_sim.py): connect, the order, a stream, and a
+    # normal end that releases the pod's session hold with STOP and BYE
+    global say, beep
+    import log_ble_sim as sim_mod
+    said, real = [], (say, beep)
+    say, beep = said.append, lambda freq, ms: None
+    try:
+        sim = sim_mod.Sim(seed=201)
+        t0 = sim.clock()
+        sim_mod.run_sim(sim, listen(sim_mod.SimTarget(sim, "ble"), lambda: sim.clock() - t0 > 6))
+    finally:
+        say, beep = real
+    pod = sim.b.pods[0]
+    check(pod.hold is False and len(pod.ble.cmd_log) == 1 and len(pod.ble.drain_heads) == 1 and not sim.b.connected
+          and any("released the pod (STOP answered OK)" in x for x in said) and any("connected to" in x for x in said),
+          f"on the simulated pod: connected, streamed, and a normal end released the hold (hold {pod.hold}, "
+          f"STOPs the pod saw {len(pod.ble.drain_heads)}, still connected {sim.b.connected})")
     print("PASS" if ok else "FAIL")
     return ok
 
