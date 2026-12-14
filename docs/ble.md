@@ -116,6 +116,14 @@ framing level 0); on USB each packet is `[len u16][packet]` (level 1, section 2.
     is silent until a HELLO. PodLinkPlugin gives such a link up instead of reconnecting by itself
     (`closed`, status 9), and a live page asks again. The pod takes one connection, and a phone
     holding it idle shuts everyone else out.
+  - **The pod bounds an idle link too** (fw_build 11, 12-14). A Bluetooth link with no session for
+    30 s is dropped by the pod, which then advertises again. The clock runs from the link coming up,
+    and again from the last moment a session was open, so a BYE that leaves the link up gets 30 s as
+    well. It checks after each pass, so a HELLO taken in that pass counts.
+    - It bounds one idle link; it doesn't stop a client that reconnects by itself, so the plugin's
+      give-up above is still the cure for the app.
+    - Clients send their HELLO within a second of the link (ble_check waits 0.5 s), far inside 30 s.
+    - USB has its own rule (no HELLO within 3 s of the switch: back to text, 2.5).
 - **No transaction is ever retried** (CRPClient `txnRetries: 0`). The engine runs a repeated WRITE
   again, and a STOP run twice answers twice.
 

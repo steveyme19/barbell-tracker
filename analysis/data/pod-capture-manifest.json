@@ -1234,5 +1234,35 @@
    "stopped": 1,
    "t_backwards": 0
   }
+ },
+ "pod-capture-2026-12-14-1049-deskrest.csv": {
+  "events": {
+   "epoch": 1,
+   "stopped": 1
+  },
+  "faults": [],
+  "first_t": 0.0,
+  "gaps": [],
+  "last_t": 120.71951293945312,
+  "rows": 1730,
+  "samples": 25405,
+  "sha256": "bafc5b06a086f59db54fe1916db29b253d279a97c1a60fa4ed3379c91f986e00",
+  "stats": {
+   "after_close": 0,
+   "bad": 0,
+   "clock_clamped": 0,
+   "dupes": 0,
+   "epochs": 1,
+   "ignored": 0,
+   "pkt_seq_gaps": 0,
+   "pkt_seq_lost": 0,
+   "pre_info": 0,
+   "reconnects": 0,
+   "samples": 25405,
+   "stale": 0,
+   "stale_stops": 0,
+   "stopped": 1,
+   "t_backwards": 0
+  }
  }
 }

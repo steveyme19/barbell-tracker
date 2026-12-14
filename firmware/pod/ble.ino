@@ -495,6 +495,13 @@ void bleTick(uint32_t now, bool powerChanged) {
     pushWasOn = pushNow;
     linkTick(bleLink, now, powerChanged);     // power and 1 s STATUS, the drain's cap, a send pass
     crpOut(bleLink, now);                     // the spool again, then the NOP after 1 s of nothing
+    // after the pass, so a HELLO taken in it counts: a link with no session for 30 s is dropped
+    // (ble.md 2.2), and advertising restarts by itself
+    if (podcrp_unused(&crpBle, now)) {
+      msg.println("# ble: no session for 30 s, dropping the link");
+      msg.send();
+      sd_ble_gap_disconnect(connHdl, BLE_HCI_REMOTE_USER_TERMINATED_CONNECTION);
+    }
   }
 
   if (usbOpen && now - lastBleLineMs >= 30000) {

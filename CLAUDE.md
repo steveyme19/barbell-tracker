@@ -52,7 +52,7 @@ RPE estimate. Owner: Quentin (Purdue, Applied Physics). Read `README.md` and
    `python` isn't the venv one, as an **absolute** path (parity.mjs runs Python from
    another folder, so a relative one fails with ENOENT). The pod's Bluetooth decoder
    follows the same rule: `analysis/podlink.py` first, then `PodStream` in
-   `webapp/sources.js`; `make_fake_pod.py` (51 scenarios, over CRP since D45) writes the vectors
+   `webapp/sources.js`; `make_fake_pod.py` (52 scenarios, over CRP since D45) writes the vectors
    and `pod.mjs` requires the JS to match them bit for bit (and refuses vectors from a run that
    crashed or was cut off: `fake_pod_runs.csv` is written last). Under it, CRP: `python crp.py --selftest`,
    `node webapp/test/crp_wire.mjs` (Ansync's JS client against crp.py) and `bash firmware/pod/test/build.sh`

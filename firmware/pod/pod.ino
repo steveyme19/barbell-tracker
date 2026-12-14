@@ -54,7 +54,8 @@ const uint8_t WAKE_THS = 2;            // wake-up threshold, 31.25 mg per step a
                                        // 1.8x margin on the gentlest, 3 would give only 1.2x.
 
 const float G = 9.80665;               // m/s^2 per g
-const uint16_t FW_BUILD = 10;          // INFO fw_build: 10 = the CRP link (D45); 9 was the BLE plan's step 9
+const uint16_t FW_BUILD = 11;          // INFO fw_build: 11 = a link with no session dropped after 30 s;
+                                       // 10 = the CRP link (D45); 9 was the BLE plan's step 9
 
 // ---- IMU registers used directly (LSM6DS3TR-C datasheet) ----
 const uint8_t REG_DRDY_PULSE_CFG_G = 0x0B;   // bit 7 DRDY_PULSED: data-ready as a ~75 us pulse

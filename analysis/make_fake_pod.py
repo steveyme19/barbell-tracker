@@ -72,6 +72,7 @@ USB_RATE = 64                     # bytes per ms the PC takes off the pod's USB 
 RX_N, RX_MAX = 8, 64              # the pod's RX queue: 8 packets of up to 64 B
 HEARTBEAT_MS = 1000               # the engine's NOP after 1 s of sending nothing; USB clients' NOP
 LIVENESS_MS = 3000                # USB: 3 s without receiving ends the session (ignored on BLE)
+NO_SESSION_MS = 30000             # BLE: a link with no session this long is dropped by the pod (podcrp_unused)
 MTU_EXCHANGE_MS = 50              # the pod's own MTU exchange, at connect + 50 ms
 READ_ONLY = (pl.REG_PROTO, pl.REG_INFO, pl.REG_STATUS, pl.REG_CAL, pl.REG_DATA,
              pl.REG_LINK_KIND, pl.REG_LINK_MTU, pl.REG_LINK_N_MAX)
@@ -148,6 +149,7 @@ class Link:
         self.next_status_wall = None
         self.drain = None                 # {"head", "deadline", "kind"} during STOP / sleep
         self.cmd_log = []                 # (op, cursor, head) per STREAM command handled
+        self.idle_since = 0.0             # BLE: when the link last had a session, or came up
         self.drain_heads = []             # (kind, head) per finished STOP / sleep drain
         self.rewind = 0                   # test-only fault: resend this many samples on STREAM_FROM
 
@@ -429,6 +431,7 @@ class Link:
         self.session, self.push = False, 0
         self.spool, self.rx, self.inflight = [], [], 0
         self.last_send = self.last_recv = b.now
+        self.idle_since = b.now
         self.next_status_wall = b.now + 1000
 
     def on_disconnect(self):
@@ -563,6 +566,11 @@ class Link:
         self.spool_drain()
         if self.session and now - self.last_send >= HEARTBEAT_MS:
             self.send(crp.nop())
+        if self.kind == "ble":                # podcrp_unused, after the pass: no session for 30 s, dropped
+            if self.session:
+                self.idle_since = now
+            elif now - self.idle_since >= NO_SESSION_MS:
+                b.pod_drops_link("no session for 30 s")
         if self.kind == "usb":
             if not self.session and now - self.crp_since >= LIVENESS_MS:
                 self.to_text("no hello")
@@ -1077,6 +1085,18 @@ class Bench(Client):
         if self.pod:
             self.pod.ble.on_disconnect()
 
+    def pod_drops_link(self, why):
+        """The pod disconnects a live link (docs/ble.md 2.2: no session for 30 s). The same loss as
+        disconnect(), logged as the pod's doing; advertising goes on, so the next connect works."""
+        self.connected = False
+        self.log.append(("link", self.wall(), f"disconnect by the pod ({why})"))   # no commas: a CSV field
+        self.air = []
+        self.up = []
+        self.stalled = []
+        self.jam_until = None
+        self.link_down()
+        self.pod.ble.on_disconnect()
+
     # ---- the pod sleeping and waking ----
     def pod_sleep(self, reason):
         """The sleep prologue (docs/ble.md 6): sampling stops, drain <= 1.5 s, STATUS, disconnect."""
@@ -1418,6 +1438,26 @@ def sc_clean():
     crossed = lambda: None if p.ble.pkt_seq < 0xFFF0 else "pkt_seq never wrapped"
     return b, {"ranges": [(ep, first_cmd(p), last_drain(p))], "stats": {"stopped": 1},
                "extra": {"pkt_seq wrap": crossed}}
+
+
+def sc_no_session():
+    """A client that connects and never sends HELLO (a frozen page, a tool left open): the pod drops
+    the link after 30 s (docs/ble.md 2.2) instead of holding it from everyone, and the next client
+    connects and streams as usual."""
+    b = Bench("no-session-dropped", seed=62)
+    b.run(3000)
+    b.connected = True                    # a link and nothing else: no HELLO, no reads, no command
+    b.log.append(("link", b.wall(), "connect"))
+    b.pod.ble.on_connect()
+    b.run(29900)
+    held = b.connected
+    b.run(200)
+    dropped = not b.connected
+    b.run(1000); b.connect(); b.run(5000); b.stop(); b.run(3000); b.finish()
+    p = b.pods[0]; ep = b.stream.epochs[0]
+    rule = lambda: None if held and dropped else f"still up at 29.9 s: {held}, dropped by 30.1 s: {dropped}"
+    return b, {"ranges": [(ep, first_cmd(p), last_drain(p))], "stats": {"stopped": 1},
+               "extra": {"dropped at 30 s": rule}}
 
 
 def sc_scale():
@@ -2353,7 +2393,7 @@ def sc_level1_resync():
                        "extra": {"garbage dropped, every packet kept": dropped, "split switch found": switched}}}
 
 
-SCENARIOS = [sc_clean, sc_scale, sc_reconnect_rewind, sc_overflow, sc_lap, sc_pkt_hole, sc_tick_wrap,
+SCENARIOS = [sc_clean, sc_no_session, sc_scale, sc_reconnect_rewind, sc_overflow, sc_lap, sc_pkt_hole, sc_tick_wrap,
              sc_sleep_wake, sc_sleep_cut, sc_imu_restart, sc_wake_pickup, sc_stale, sc_status_race,
              sc_pod_mtu, sc_mtu_60_stop, sc_stop_exact_tail, sc_stop_then_start,
              sc_stop_then_start_late, sc_stop_timeout_late, sc_stop_start_lost, sc_window_then_wake,

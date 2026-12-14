@@ -35,6 +35,9 @@ extern "C" {   // the .ino files are C++, podcrp.c and the engine are C
 #define PODCRP_PROTO_VALUE 1                  // the PROTO register: the frames are still PodLink v1
 
 #define PODCRP_MTU_MIN 23
+// A Bluetooth link with no session this long is dropped (ble.md 2.2): the pod takes one connection,
+// and a client that never sends HELLO (a frozen page, a tool left open) would hold it from everyone.
+#define PODCRP_NO_SESSION_MS 30000u
 #define PODCRP_MTU_MAX 247                    // mtu_eff = min(ATT MTU, 247), ble.md 5
 #define PODCRP_BLE_MAX_CHUNK 244              // HELLO max_chunk on Bluetooth (= 247 - 3)
 #define PODCRP_USB_MAX_PKT 1024               // level 1 length limit, and HELLO max_chunk on USB
@@ -148,6 +151,8 @@ struct podcrp_link {
   bool liveness;                      // USB: the engine reported 3 s without receiving
   uint8_t end_why;                    // the PODCRP_END_* the next session end reports, 0 = END
   bool in_engine;                     // inside crp_engine_process: pushes and LOGs are refused
+  bool idle_armed;                    // BLE: idle_since is running (from the link's first podcrp_unused)
+  uint32_t idle_since;                // BLE: when the link last had a session, or came up
   bool sent;                          // the transport took the last packet (for podcrp_log)
   uint16_t mtu_eff;                   // BLE: min(ATT MTU, 247). USB: 1027, so packets up to 1024 (its MTU register says 0)
   uint32_t tx_drops;                  // engine packets dropped: spool full, or too big to send
@@ -200,6 +205,12 @@ bool podcrp_pushes_on(const podcrp_link_t *link);
 bool podcrp_in_session(const podcrp_link_t *link);
 // Nothing waits in the TX spool (the sleep prologue waits for this, ble.md 6).
 bool podcrp_spool_empty(const podcrp_link_t *link);
+
+// BLE only, every loop() pass while the link is up, after its CRP pass: true (once) when the link
+// has gone PODCRP_NO_SESSION_MS without a session, since it came up or since its last one ended.
+// The sketch then disconnects it. The clock starts at the first call after podcrp_init or
+// podcrp_reset (a new link). Always false on USB, which has its own rule (no HELLO in 3 s: text).
+bool podcrp_unused(podcrp_link_t *link, uint32_t now_ms);
 
 // The link went (BLE disconnect, USB port closed or back to text): the engine reset, spool, RX
 // queue and deframer cleared, PUSH off, BLE back to MTU 23. No hook is called. loop() only.

@@ -518,6 +518,18 @@ void podcrp_pass(podcrp_link_t *l, uint32_t now_ms) {
 bool podcrp_pushes_on(const podcrp_link_t *l) { return l->session && l->engine.session_active && l->push; }
 bool podcrp_in_session(const podcrp_link_t *l) { return l->session && l->engine.session_active; }
 
+bool podcrp_unused(podcrp_link_t *l, uint32_t now_ms) {
+  if (l->kind != PODCRP_BLE) return false;
+  if (!l->idle_armed || podcrp_in_session(l)) {
+    l->idle_armed = true;
+    l->idle_since = now_ms;
+    return false;
+  }
+  if (now_ms - l->idle_since < PODCRP_NO_SESSION_MS) return false;
+  l->idle_since = now_ms;                     // once: again only 30 s later, if the link is still there
+  return true;
+}
+
 bool podcrp_spool_empty(const podcrp_link_t *l) {
   return l->kind == PODCRP_USB ? l->u.usb.used == 0 : l->u.ble.n == 0;
 }
@@ -532,7 +544,7 @@ bool podcrp_push(podcrp_link_t *l, uint32_t reg, const uint8_t *frame, uint32_t 
 
 void podcrp_reset(podcrp_link_t *l) {
   crp_engine_reset(&l->engine);
-  l->session = l->hello_seen = l->liveness = false;
+  l->session = l->hello_seen = l->liveness = l->idle_armed = false;
   l->push = 0;
   l->end_why = 0;
   l->mode = MODE_ENGINE;

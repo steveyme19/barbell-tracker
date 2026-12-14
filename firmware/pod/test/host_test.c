@@ -1044,6 +1044,42 @@ static void t_liveness(void) {
   check(podcrp_in_session(l) && F.ends == 0, "USB: a client NOP every 1 s keeps it for 11 s");
 }
 
+static void t_unused(void) {
+  printf("-- a Bluetooth link with no session is dropped after 30 s (ble.md 2.2)\n");
+  podcrp_link_t *l = fresh(PODCRP_BLE);       // the link came up at now = 1000
+  bool fired = false;
+  for (; now < 1000 + PODCRP_NO_SESSION_MS; now += 100) fired |= podcrp_unused(l, now);
+  check(!fired, "no HELLO: kept for 30 s");
+  check(podcrp_unused(l, now), "no HELLO: dropped at 30 s");
+  check(!podcrp_unused(l, now + 100), "said once, not on every pass after it");
+
+  l = fresh(PODCRP_BLE);
+  podcrp_unused(l, now);
+  open_session(l, 247);
+  fired = false;
+  for (now = 1100; now <= 61000; now += 100) { pass(l); fired |= podcrp_unused(l, now); }
+  check(!fired && podcrp_in_session(l), "in a session: kept, through 60 s of the client's silence");
+  // the session ends, the link stays: the clock runs from the last pass that saw the session open
+  // (in the sketch that pass is a loop() pass, about 1 ms, before the one that took the BYE)
+  uint32_t last_open = now - 100;
+  req(l, C_BYE);
+  fired = false;
+  for (; now < last_open + PODCRP_NO_SESSION_MS; now += 100) { pass(l); fired |= podcrp_unused(l, now); }
+  check(!fired, "after a BYE: kept for another 30 s");
+  check(podcrp_unused(l, now), "after a BYE: dropped 30 s on");
+
+  podcrp_reset(l);                            // a disconnect: the next link's clock starts at its first call
+  now += 100000;
+  check(!podcrp_unused(l, now) && !podcrp_unused(l, now + PODCRP_NO_SESSION_MS - 1)
+        && podcrp_unused(l, now + PODCRP_NO_SESSION_MS),
+        "a new link gets its own 30 s, however long the last one was gone");
+
+  l = fresh(PODCRP_USB);
+  fired = false;
+  for (now = 1000; now <= 100000; now += 1000) fired |= podcrp_unused(l, now);
+  check(!fired, "USB: never (it has its own rule: no HELLO in 3 s, back to text)");
+}
+
 static void t_log(void) {
   printf("-- LOG (USB, the # lines)\n");
   podcrp_link_t *l = fresh(PODCRP_USB);
@@ -1212,6 +1248,7 @@ int main(int argc, char **argv) {
   t_usb_reserve();
   t_session_end();
   t_liveness();
+  t_unused();
   t_log();
   if (argc > 1) t_vectors(argv[1]);
   else printf("SKIP  crp.py --vectors not given (build.sh passes them)\n");

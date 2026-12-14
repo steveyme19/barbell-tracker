@@ -1268,8 +1268,20 @@ open the pod, and its registers are discoverable rather than a frozen table.
       real pod-side dropout first;
     - PodLinkPlugin's flags that restate other state (autoConnecting, mtuAsked) and failSetup(),
       which repeats close(), plus the phone harnesses' shared helpers: with the phone attached;
-    - PodWebTransport's second gattserverdisconnected listener: with Chrome and the pod;
-    - a pod-side guard that drops a Bluetooth link with no session for 30 s: a firmware change.
+    - PodWebTransport's second gattserverdisconnected listener: with Chrome and the pod.
+- **12-14, the pod bounds an idle link (fw_build 11).** A Bluetooth link with no session for 30 s
+  is dropped by the pod, which then advertises again (ble.md 2.2). This is the pod-side half of the
+  11-07 finding: a client that connects and never says HELLO (a frozen page, a tool left open, the
+  plugin before its give-up) held the pod's only connection for good.
+  - podcrp.c decides (`podcrp_unused`), so the host test checks it: kept for 30 s, dropped at
+    30 s, said once, kept through a minute-long session, 30 s more after a BYE, a fresh clock on a
+    new link, never on USB. ble.ino only disconnects and logs `# ble: no session for 30 s`.
+  - make_fake_pod.py has the same rule and a scenario, `no-session-dropped`: a bare link is still
+    up at 29.9 s, gone by 30.1 s, and the next client streams. Every older run's vector rows are
+    byte-identical, and the scenario fails with the rule taken out.
+  - It is a bound, not the cure: a client that reconnects by itself still takes the pod back each
+    time, so the plugin's give-up stays.
+  - Compiled, not yet flashed: the bench check is a bare connect (no HELLO) dropped about 30 s later.
   - *Refuted and dropped:* a bound on a WinRT write that never completes (a fault nobody has
     seen, on a bench-checked path), and two others.
 - **Still to run on hardware:**
@@ -1278,6 +1290,7 @@ open the pod, and its registers are discoverable rather than a frozen table.
   - the plugin's give-up on the Pixel: a connect with no HELLO must free the pod within about 6 s;
   - the Web watchdog in Chrome on Android with Bluetooth switched off mid-stream;
   - the pkt_seq wrap: a soak past about 77 min, the pod on USB power so it can't idle-sleep;
+  - fw_build 11's idle-link drop: flash, then a connect with no HELLO must be dropped at about 30 s;
   - D26's wake threshold against gentle pickups.
 - **Simulator gaps** (the firmware follows ble.md here):
   - the simulator models the sleep prologue on Bluetooth only;
