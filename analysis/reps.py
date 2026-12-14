@@ -65,6 +65,9 @@ STICK_SMOOTH = 0.05     # s: the concentric's velocity is averaged over this bef
 STICK_PROM = 0.10       # a sticking dip sits at least this x the rep's peak below the lower of the
                         # peaks before and after it (provisional: tune on real heavy reps, roadmap 5.3)
 STICK_RANGE = (0.10, 0.90)   # ... and between these fractions of the ROM (every rep rises and falls at its ends)
+HOLE_DT = 1.5           # D47: samples further apart than this x the usual spacing are a hole (a dropout). The
+                        # pod's and the phone's sensors keep within 1.06x (every real recording, 12-14); one
+                        # missing sample is 2x. Not at a browser's 60 Hz, whose timestamps jitter to 3x
 WALK_MIN_FS = 150.0     # Hz: the walk needs v smooth near zero. Chrome's 60 Hz with its jittery
                         # timestamps wobbles there, and it stopped short (the same squats, D32)
 HITCH_V = 0.1           # D44: a stop near the top that the bar moves on up out of, faster than this x the rep's peak,
@@ -989,6 +992,8 @@ def find_reps(x, v, t, windows, bottom_ref=None, stop_frac=0.0, hitch=False):
         skip = False
         for w in windows:
             if w["i0"] <= end and w["i1"] >= start:
+                if w.get("hole"):
+                    flags.append("data gap")
                 if w.get("turns"):
                     # its reps lie between the first and the last resting turnaround: before is the
                     # unrack and walkout, after is the walk-in and rerack (unless it's still going)
@@ -1190,6 +1195,13 @@ def analyze(t, a_raw, lift=LIFT, acc=None, gyro=None):
     for w in turns:
         w["turns"] = True
         w["impacts"] = hits[w["i0"]:w["i1"] + 1]       # the bar hit something: a jolt the gyro confirms
+    # A hole in the samples inside a window (D47): its integration, and whether it gets turnaround anchors, rest on
+    # what's missing. 8 samples gone at 10-31's rerack took the jolt away, the window lost its turnaround anchors and
+    # a 26 s straight-line fix made a fourth rep and a 72% loss of an intact 26%. Only a label: the reps it holds
+    # are flagged "data gap", their numbers stand. A hole inside a still costs nothing (v is 0 there)
+    holes = np.flatnonzero(np.diff(t) > HOLE_DT / fs) if real else np.zeros(0, int)
+    for w in windows:
+        w["hole"] = bool(((holes >= w["i0"]) & (holes < w["i1"])).any())
     v = level_heights(a, t, v, windows, lift)
     for w in turns:
         v[w["i0"]:w["i1"] + 1] = turnaround_velocity(a, t, fs, w, lift)

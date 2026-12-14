@@ -33,7 +33,7 @@ const flags = (set, o) => { const g = gapsNear(set, { gaps: [], epochs: [ep(0, 0
   const { g, text } = flags(SET, { gaps: [gap("overflow", 78, 100, 4576)] });
   check(g.length === 1 && /data gap 22\.0 s at 0:00/.test(text), `hole ending at the set's first sample: "${text}"`);
 }
-{ // short holes: a missed sample or two don't count, half a second does
+{ // short holes get no line of their own (the reps' "data gap" flag covers them, D47), half a second does
   const { g } = flags(SET, { gaps: [gap("imu", 110, 110.01, 1), gap("imu-restart", 115, 115.5, 0), gap("unexplained", 120, 120.5, 104)] });
   check(g.length === 1 && g[0].kind === "unexplained", `holes of 10 ms (n 1), 0.5 s with n 0, 0.5 s with n 104: flags ${JSON.stringify(g.map((x) => x.kind))}`);
 }
@@ -66,6 +66,13 @@ const flags = (set, o) => { const g = gapsNear(set, { gaps: [], epochs: [ep(0, 0
   const before = gapText({ ...SET, gaps: g });
   const after = gapText({ ...SET, startT: 106, gaps: g });
   check(/at 0:18/.test(before) && /at 0:14/.test(after), `"at" from the first rep: "${before}" -> after a rename "${after}"`);
+}
+{ // a short hole the reps flagged (set.lossDoubt, D47): the card says the loss is uncertain, alone or after a hole's line
+  const alone = gapText({ ...SET, gaps: [], lossDoubt: "data gap" });
+  const { g } = flags(SET, { gaps: [gap("overflow", 120, 121, 208)] });
+  const both = gapText({ ...SET, gaps: g, lossDoubt: "data gap" });
+  check(alone === "gap in the data inside the reps: velocity loss uncertain, no stop cue"
+    && both === "data gap 1.0 s at 0:18: reps near it unreliable, velocity loss uncertain, no stop cue", `doubt: "${alone}" / "${both}"`);
 }
 { // the phone (no decoder state) and an empty set give nothing
   check(gapsNear({ tAbs: [] }, { gaps: [gap("overflow", 1, 2, 9)], epochs: [], t0: T0 }).length === 0 && gapText({ gaps: [] }) === "",

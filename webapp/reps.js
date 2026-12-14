@@ -24,6 +24,7 @@ export const SETTINGS = {
   V_STOP_FRAC: 0.03,     // look for a rep's start/end where v <= this x its peak, then walk on while v
                          // keeps falling: to v = 0, or to where a too-short pause's drift floor begins (D32)
   WALK_MIN_FS: 150,      // Hz: the walk needs v smooth near zero; Chrome's 60 Hz wobbles there (D32)
+  HOLE_DT: 1.5,          // samples further apart than this x the usual spacing are a hole, a dropout (D47)
   HITCH_V: 0.1,          // a stop near the top the bar moves on up out of, faster than this x the peak, ...
   HITCH_ROM: 0.008,      // m: ... rising this much, was a hitch or a grind's stall, not the end (D44)
   STICK_SMOOTH: 0.05,    // s: velocity averaged over this before looking for the sticking dip
@@ -1024,6 +1025,7 @@ export function findReps(x, v, t, windows, S = SETTINGS, bottomRef = null, stopF
     let skip = false;
     for (const w of windows) {
       if (w.i0 <= end && w.i1 >= start) {
+        if (w.hole) flags.add("data gap");
         if (w.turns) {
           // its reps lie between the first and the last resting turnaround (see reps.py)
           const [first, last, closed] = w.rests ?? [w.i1, w.i0, true];
@@ -1109,6 +1111,12 @@ export function analyze(tIn, aRaw, S = SETTINGS, imu = null) {
   for (const w of turns) {
     w.turns = true;
     w.impacts = hits.subarray(w.i0, w.i1 + 1);   // the bar hit something: a jolt the gyro confirms
+  }
+  // A hole in the samples inside a window (D47): its integration, and whether it gets turnaround
+  // anchors, rest on what's missing. Only a label: its reps are flagged "data gap" (see reps.py)
+  for (const w of windows) {
+    w.hole = false;
+    if (real) for (let i = w.i0; i < w.i1 && !w.hole; i++) w.hole = t[i + 1] - t[i] > S.HOLE_DT / fs;
   }
   levelHeights(a, t, v, windows, S);
   for (const w of turns) v.set(turnaroundVelocity(a, t, fs, w, lift, S), w.i0);

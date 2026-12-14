@@ -81,6 +81,13 @@ export function formatTime(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** Why a set's velocity loss can't cue a stop or join the load-velocity profile, or "" (D47): any
+ * rep in a window with a hole in its samples ("data gap"). A false stop is worse than a missed
+ * one (D46), and the hole could have moved the best rep, the last, or both. */
+export function lossDoubt(reps) {
+  return reps.some((r) => r.flags.includes("data gap")) ? "data gap" : "";
+}
+
 /** Numbers for the set card and session.csv. tAbs[i] = session time of segment sample i. */
 export function setSummary(lift, reps, tAbs) {
   const mcvs = reps.map((r) => r.mcv);
@@ -90,8 +97,31 @@ export function setSummary(lift, reps, tAbs) {
     startT: tAbs[reps[0].start], endT: tAbs[reps[reps.length - 1].end],
     bestMcv: best, lastMcv: last, velLoss: 1 - last / best,
     avgRom: reps.reduce((s, r) => s + r.rom, 0) / reps.length,
-    rpeEst: rpeEstimate(lift, last),
+    rpeEst: rpeEstimate(lift, last), lossDoubt: lossDoubt(reps),
   };
+}
+
+/**
+ * The open set's live reading, every analysis pass (app.js liveAnalysis; webapp/test/stopcue.mjs
+ * runs this same function). res: analyze() on the segment so far; named: the lift picked.
+ * Velocity loss is over finished reps: a last rep no still has locked in yet may be half a
+ * concentric on raw drift (35% live on a set whose card ends at 0%). The reps before it in an
+ * unanchored window are finished and their lockouts leveled (6b), so a no-pause set still cues
+ * mid-set, one rep after the crossing.
+ */
+export function liveReading(res, named, tAbs) {
+  const lift = res.error ? named : res.lift;            // the name, or what the sensor saw (D21)
+  const reps = res.error ? [] : dropRackMoves(res.reps, lift);
+  const last = reps[reps.length - 1];
+  const locked = last && last.flags.includes("no end anchor") ? reps.slice(0, -1) : reps;
+  const sum = locked.length >= 2 ? setSummary(lift, locked, tAbs) : null;
+  return { lift, reps, velLoss: sum ? sum.velLoss : null, lossDoubt: sum ? sum.lossDoubt : "" };
+}
+
+/** Cue a stop? The loss is known, nothing makes it uncertain (D47), and it's at or past the target
+ * (%, 0 = off). The live cue, the big card's alert and the set card's red figure all ask this. */
+export function stopCue(velLoss, doubt, targetPct) {
+  return velLoss !== null && velLoss !== undefined && !doubt && targetPct > 0 && velLoss * 100 >= targetPct;
 }
 
 /**

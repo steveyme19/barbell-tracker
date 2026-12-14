@@ -606,6 +606,12 @@ Flag a rep (show it in the app, don't hide it) when:
 - the sensor clipped (hit its range limit) inside the window
 - there's an impact spike inside the window (bench touch, plates hitting floor). The
   straight-line correction smears sudden errors across the whole window.
+- **data gap** (D47): the window has a hole in its samples, two neighbours more than 1.5x the usual
+  spacing apart (bar and stack lifts at a real sensor rate). What's missing can decide the window's
+  anchors: 38 ms gone on a squat's rerack jolt took its impact away, and a 26% set read 72%. Every
+  rep in that window gets the flag. Any flagged rep makes the set's velocity loss uncertain: no stop
+  cue, a "?" on the figure, and the set stays out of the load-velocity profile (a false stop is worse
+  than a missed one, D46). A hole inside a still costs nothing: v is 0 there.
 
 ## 11. Bar path (2D)
 

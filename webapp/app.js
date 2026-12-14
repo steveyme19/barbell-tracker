@@ -3,7 +3,7 @@
 import { PhoneSource, NativeSensorSource, ReplaySource, PodSource, PodWebSource, PodNativeSource } from "./sources.js";
 import { isNativeApp, keepScreenOn, saveFile, deleteFile, shareFiles, recordInBackground, askNotifications, vibrateNative } from "./native.js";
 import { analyze, magnitude, imuOf, liftFromName, liftForExercise, median, SETTINGS } from "./reps.js";
-import { SessionTracker, setSummary, dropRackMoves, closedSetReps, formatTime, formatRpe } from "./sets.js";
+import { SessionTracker, setSummary, closedSetReps, formatTime, formatRpe, liveReading, stopCue } from "./sets.js";
 import { gapsNear, gapText } from "./gaps.js";
 import { parseRecording, toCSV } from "./fileio.js";
 import { askPersist, putSession, getSession, listSessions, putSetSamples, getSetSamples, getSessionData, deleteSession,
@@ -110,20 +110,16 @@ function liveAnalysis() {
   const res = analyze(samples.map((s) => s.t),
     magnitude(samples.map((s) => s.ax), samples.map((s) => s.ay), samples.map((s) => s.az)),
     { ...SETTINGS, LIFT: named }, imuOf(samples));
-  const used = res.error ? named : res.lift;        // the name, or what the sensor saw (D21)
-  const reps = res.error ? [] : dropRackMoves(res.reps, used);
+  // the reps so far, the loss over the finished ones and whether it may cue a stop: sets.js, so
+  // webapp/test/stopcue.mjs replays this same reading
+  const { lift: used, reps, velLoss, lossDoubt } = liveReading(res, named, tAbs);
   // another rep came after an edit held between reps: it was mid-set, so the edit is this set's too
   if (pendingSeg && seg && reps.length > pendingSeg.n) { seg = { ...seg, ...pendingSeg.v }; pendingSeg = null; }
-  // Velocity loss over finished reps: a last rep no still has locked in yet may be half a
-  // concentric on raw drift (35% live on a set whose card ends at 0%), and the buzz fires once per
-  // set. Only that one: the reps before it in an unanchored window are finished and their lockouts
-  // leveled (6b), so a no-pause set still buzzes mid-set, one rep after the crossing.
-  const last = reps[reps.length - 1];
-  const locked = last && last.flags.includes("no end anchor") ? reps.slice(0, -1) : reps;
-  live = { res, reps, tAbs, lift: used, velLoss: locked.length >= 2 ? setSummary(used, locked, tAbs).velLoss : null };
+  live = { res, reps, tAbs, lift: used, velLoss, lossDoubt };
   if (reps.length && !buzzed) { buzz(150); buzzed = true; }   // a set started
-  // Velocity-loss stop: last locked rep vs best rep in this set, the number the card will show.
-  if (live.velLoss !== null && !vlAlerted && overTarget(live.velLoss)) {
+  // Velocity-loss stop, once per set: last locked rep vs best rep, the number the card will show.
+  // Never on a loss a hole in the data could have made (D47): a false stop is worse than a missed one
+  if (!vlAlerted && stopCue(velLoss, lossDoubt, vlTarget)) {
     buzz([400, 120, 400]);
     vlAlerted = true;
   }
@@ -515,7 +511,7 @@ async function finishSession(ses, src) {
 // ---------- stored sessions: history, resume ----------
 
 const SET_FIELDS = ["index", "part", "exercise", "load", "rpe", "file", "restBefore", "wallStart", "wallEnd",
-  "lift", "nReps", "bestMcv", "lastMcv", "velLoss", "avgRom", "rpeEst", "gaps"];
+  "lift", "nReps", "bestMcv", "lastMcv", "velLoss", "avgRom", "rpeEst", "lossDoubt", "gaps"];
 
 // calibration: per part, what its samples were corrected with (startSession): { "1": { source: "pod",
 // serial, calibration: the pod-calibration.json applied or null }, "2": { source: "phone", calibration } }.
@@ -868,8 +864,11 @@ function fillSetCard(set) {
   c.querySelector(".set-rest").textContent = set.restBefore === null ? "first set" : `rest ${formatTime(set.restBefore)}`;
   c.querySelector(".set-stats").innerHTML = [
     [set.nReps, "reps"], [set.bestMcv.toFixed(2), "best MCV"],
-    [`${Math.round(set.velLoss * 100)}%`, "vel. loss", overTarget(set.velLoss)], [formatRpe(set.rpeEst), "RPE est."],
-  ].map(([v, l, over]) => `<div><span${over ? ' class="over" title="over your velocity-loss target"' : ""}>${v}</span><label>${l}</label></div>`).join("");
+    [`${Math.round(set.velLoss * 100)}%${set.lossDoubt ? "?" : ""}`, "vel. loss", stopCue(set.velLoss, set.lossDoubt, vlTarget),
+      set.lossDoubt ? "uncertain: a gap in the data inside this set's reps (no stop cue, not in the profile)" : ""],
+    [formatRpe(set.rpeEst), "RPE est."],
+  ].map(([v, l, over, why]) => `<div><span${over ? ' class="over" title="over your velocity-loss target"'
+    : why ? ` title="${why}"` : ""}>${v}</span><label>${l}</label></div>`).join("");
   c.querySelector(".set-lv").innerHTML = lvLine(set);
   const gap = c.querySelector(".set-gap");
   gap.textContent = gapText(set);
@@ -962,10 +961,10 @@ function lvPoints(name, skip = null) {
   const since = Date.now() - LV_DAYS * 864e5;
   for (const rec of historyCache) {
     if (rec.id === session?.id || rec.startedAtMs < since) continue;
-    for (const s of rec.sets) if (sameName(s.exercise, name) && Number(s.load) > 0) pts.push([Number(s.load), s.bestMcv]);
+    for (const s of rec.sets) if (sameName(s.exercise, name) && Number(s.load) > 0 && !s.lossDoubt) pts.push([Number(s.load), s.bestMcv]);
   }
   for (const s of session?.sets ?? []) {
-    if (s !== skip && sameName(s.exercise, name) && Number(s.load) > 0) pts.push([Number(s.load), s.bestMcv]);
+    if (s !== skip && sameName(s.exercise, name) && Number(s.load) > 0 && !s.lossDoubt) pts.push([Number(s.load), s.bestMcv]);
   }
   return pts;
 }
@@ -1018,7 +1017,7 @@ function render() {
     state = "ready";
   }
   hero.dataset.state = state;
-  const alert = state === "set" && live?.velLoss != null && overTarget(live.velLoss);
+  const alert = state === "set" && stopCue(live?.velLoss, live?.lossDoubt, vlTarget);
   hero.classList.toggle("alert", alert);
 
   const stats = (pairs) => pairs.forEach(([v, l], k) => {
@@ -1032,15 +1031,17 @@ function render() {
     $("heroLabel").textContent = `${what(shown)} · live`;
     $("heroBig").innerHTML = `${last.mcv.toFixed(2)}<small>m/s</small>`;
     stats([[shown.nReps, "reps"], [(last.rom * 100).toFixed(0), "ROM cm"],
-      [live.velLoss != null ? `${Math.round(live.velLoss * 100)}%` : "--", "vel. loss"], [formatRpe(shown.rpeEst), "RPE est."]]);
+      [live.velLoss != null ? `${Math.round(live.velLoss * 100)}%${live.lossDoubt ? "?" : ""}` : "--", "vel. loss"],
+      [formatRpe(shown.rpeEst), "RPE est."]]);
     $("heroSub").textContent = alert
       ? `Velocity loss ${Math.round(live.velLoss * 100)}%, past your ${vlTarget}%: stop the set.`
+      : live.lossDoubt ? "Gap in the data: velocity loss uncertain, no stop cue this set."
       : last.flags.includes("no end anchor") ? "Pause at the top to lock the last rep in." : "";
   } else if (state === "rest") {
     $("heroLabel").textContent = `Rest · after ${what(shown)}`;
     $("heroBig").textContent = formatTime(Math.max(0, now - restFrom));
     stats([[shown.nReps, "reps"], [shown.bestMcv.toFixed(2), "best MCV"],
-      [`${Math.round(shown.velLoss * 100)}%`, "vel. loss"], [formatRpe(shown.rpeEst), "RPE est."]]);
+      [`${Math.round(shown.velLoss * 100)}%${shown.lossDoubt ? "?" : ""}`, "vel. loss"], [formatRpe(shown.rpeEst), "RPE est."]]);
     const e1 = shown.exercise && fitProfile(lvPoints(shown.exercise), shown.lift)?.e1rm;
     $("heroSub").textContent = tracker?.inSegment && !liveReps.length ? "Movement… (not a set yet)"
       : e1 ? `${shown.exercise}: e1RM ≈ ${Math.round(e1)} lb` : "";
@@ -1305,7 +1306,6 @@ function setVlTarget(value) {
   for (const s of session?.sets ?? []) fillSetCard(s);
   render();
 }
-const overTarget = (velLoss) => vlTarget > 0 && velLoss * 100 >= vlTarget;
 
 // Suggestions: names you've used (newest first), then the common ones.
 let recents = [];

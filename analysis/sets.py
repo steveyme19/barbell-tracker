@@ -144,6 +144,13 @@ def rpe_estimate(lift, last_mcv):
     return (clamp(rpe - 1), clamp(rpe + 1))
 
 
+def loss_doubt(reps):
+    """Why a set's velocity loss can't cue a stop or join the load-velocity profile, or "" (D47). A false
+    stop is worse than a missed one (D46), so any rep of the set in a window with a hole in its samples
+    ("data gap") makes the loss uncertain: the hole could have moved the best rep, the last, or both."""
+    return "data gap" if any("data gap" in r["flags"] for r in reps) else ""
+
+
 def set_summary(lift, reps, t_abs):
     """Numbers for the set card and session.csv. t_abs = absolute times of the samples."""
     mcvs = np.array([r["mcv"] for r in reps])
@@ -153,7 +160,7 @@ def set_summary(lift, reps, t_abs):
         start_t=float(t_abs[reps[0]["start"]]), end_t=float(t_abs[reps[-1]["end"]]),
         best_mcv=float(mcvs.max()), last_mcv=float(mcvs[-1]),
         vel_loss=float(1 - mcvs[-1] / mcvs.max()), avg_rom=float(roms.mean()),
-        rpe_est=rpe_estimate(lift, float(mcvs[-1])),
+        rpe_est=rpe_estimate(lift, float(mcvs[-1])), loss_doubt=loss_doubt(reps),
     )
 
 

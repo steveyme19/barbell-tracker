@@ -1299,6 +1299,70 @@ open the pod, and its registers are discoverable rather than a frozen table.
 - **Level 1 framing** could swallow up to 1 KB if garbage were to sit right before a 1 to 4 byte
   packet. Safe today, because the first packet after text is always the 10 B HELLO.
 
+**D46 (2026-12-14, Quentin): what a rep measures, and which mistake is worse**
+
+Two decisions Quentin made on Codex's code and strategy review (12-14):
+
+1. **Measure the pod.** MCV is the pod's vertical rise over the concentric's elapsed time. ROM and
+   peak vertical velocity are taken at that same point.
+   - On a deadlift, the concentric starts at the pod's lowest point in the bar-bend dip and ends
+     at lockout, as in D44. The sleeve dipped 6.5 to 10 mm on 11-02, and the hands can be rising
+     while the plates are still on the floor.
+   - Plate liftoff and hand motion are separate comparisons. Neither stands in for the pod's
+     turnaround.
+   - Future validation films and tracks the pod itself.
+2. **A false instruction to stop is worse than a missed alert.** This applies alike to the
+   vibration, the visual alert and the written "stop the set". No new threshold, confidence margin
+   or count of consecutive reps has been chosen. Until error bounds have evidence behind them, a
+   doubtful loss is shown as uncertain rather than given a made-up confidence.
+
+**D47 (2026-12-14): a hole in the samples makes a set's velocity loss uncertain**
+
+The first application of D46.2.
+
+**The case.** Codex replayed the 10-31 360 lb squat (an intact 26% loss; the plate proxy says
+31.5%) with rows taken out, keeping the timestamps.
+- 8 missing samples (38 ms) at 24.92 s turned it into 4 "reps" and 72%. The app would have told
+  the lifter to stop at a 50% target.
+- 4 samples (19 ms) gave 33% and a cue at a 30% target.
+
+The hole sat on the rerack jolt (|a| 37 to 46 m/s²). Without those samples the window held no
+impact, lost its turnaround anchors (D40), and a straight-line fix over 26 s invented a slow rep at
+3.5 s and stretched rep 3. The decoder's gap list knew of the hole, but the card ignored holes
+under 0.1 s and the live cue never looked at it.
+
+**The rule.**
+- **A hole is samples further apart than 1.5x the usual spacing** (`HOLE_DT`).
+  - Every real recording at the pod's or the phone's rate keeps within 1.06x (84 checked, 12-14),
+    and one missing sample is 2x.
+  - Bar and stack lifts at a real sensor rate only, like the walk: a browser's 60 Hz jitters to 3x.
+  - It comes from the timestamps, so CSV replays and every source see it, not just the pod's decoder.
+- **A window with a hole inside it flags all its reps "data gap"** (reps.py, then reps.js).
+  - Only a label: no rep's numbers change (all 84 real recordings give the same reps as before).
+  - A hole inside a still costs nothing, because v is 0 there.
+- **Any rep flagged "data gap" makes the set's loss uncertain** (`loss_doubt` in sets.py,
+  `lossDoubt` in sets.js). It is the whole set, not just the best or last rep, because a hole can
+  add or remove reps as well as move them. Then:
+  - no stop cue, live or on the card (no red figure);
+  - the loss is shown with a "?" and the card says why;
+  - the set stays out of the load-velocity profile;
+  - the set and all its samples are kept as before.
+- **One shared reading.** app.js calls `liveReading()` and `stopCue()` in sets.js for the live cue,
+  the big card's alert and the set card's figure, so `webapp/test/stopcue.mjs` replays the code the
+  app runs.
+  - On the five filmed sets with no hole, the cue fires exactly where it did before, at 20, 30 and
+    50% and three replay phases. A rule that never cued would fail there.
+  - The 360 lb squat still cues at 20% (rep 2 is at 20.6%).
+  - The holed replays (8, 4 and 18 rows) add no cue the intact set doesn't give.
+  - Taking out either half of the rule (the flag, or the doubt) fails 18 checks.
+
+**Not done here.**
+- **The estimator itself.** A hole could force the window onto turnaround anchors instead (it
+  can't be trusted to the straight line), but that changes results. Left until real recordings
+  with holes exist to judge it.
+- **Error bounds.** A conservative lower bound on the loss, per Codex, waits until there is
+  evidence for the bounds.
+
 ## Proposed (say yes or no)
 
 **P1: Python is the reference implementation.** Any port (JS in the web app, C on the

@@ -45,6 +45,7 @@ RPE estimate. Owner: Quentin (Purdue, Applied Physics). Read `README.md` and
    node webapp/test/gaps.mjs
    node webapp/test/export.mjs
    node webapp/test/calib_pod.mjs
+   node webapp/test/stopcue.mjs
    ```
    Every line must say PASS (ROM within 1 mm, MCV within 0.005 m/s, same flags). Each
    file is also checked cut off partway, which is what the live app sees mid-set. On

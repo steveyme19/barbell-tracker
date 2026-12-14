@@ -9,7 +9,10 @@
 
 import { formatTime } from "./sets.js";
 
-export const GAP_FLAG_S = 0.1;   // shorter holes (a missed sample or two) don't hurt the reps
+// The decoder's holes this long or longer get a line of their own ("data gap 1.2 s at 0:14"). Shorter
+// ones can hurt too (D47: 38 ms on a rerack jolt turned a 26% set into 72%): the reps find those from
+// their timestamps ("data gap" flags, set.lossDoubt), and gapText says the loss is uncertain
+export const GAP_FLAG_S = 0.1;
 
 /**
  * The flags for one set: [{ t, dur, kind, n }], dur null = open-ended (the phone knows only where
@@ -54,10 +57,11 @@ export function gapsNear(set, { gaps, epochs, odr = 208, t0, lastT = null, ended
 
 /** "data gap 1.2 s at 0:14: reps near it unreliable" (at: from the set's first rep). */
 export function gapText(set) {
-  const gaps = set.gaps;
-  if (!gaps?.length) return "";
+  const gaps = set.gaps ?? [];
+  const doubt = set.lossDoubt ? "velocity loss uncertain, no stop cue" : "";      // D47
+  if (!gaps.length) return doubt ? `gap in the data inside the reps: ${doubt}` : "";
   const at = (g) => formatTime(Math.max(0, g.t - set.startT));
   const parts = gaps.map((g) => (g.kind === "restart" ? `pod restarted at ${at(g)}`
     : g.dur === null ? `link lost at ${at(g)}` : `data gap ${g.dur.toFixed(1)} s at ${at(g)}`));
-  return `${parts.join("; ")}: reps near ${gaps.length > 1 ? "them" : "it"} unreliable`;
+  return `${parts.join("; ")}: reps near ${gaps.length > 1 ? "them" : "it"} unreliable${doubt ? `, ${doubt}` : ""}`;
 }
