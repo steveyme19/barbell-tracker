@@ -1418,8 +1418,10 @@ sample on each side of the segment's cut). All of these left the loss certain:
   loss is uncertain.
 
 **What it costs.** Any hole near a set costs its cue (a missed cue, by D46.2): 4 samples in the
-squat's leading still lose its 20% cue. Real recordings have none so far, and the pod's ring covers
-any outage shorter than 38 s.
+squat's leading still lose its 20% cue. Real recordings have none so far (counted 12-14): the
+13 committed app sessions (11.3 min, the whole stream, not just the sets) hold one decoder gap, a
+stop's 72-sample tail with nothing after it, so no hole; the pod soaks (10, 10, 26 and 40.6 min) have
+none. The pod's ring covers any outage shorter than 38 s.
 
 **Not done here.**
 - **A set closed by the session's end, not by quiet** (third review, there before D47). End during a
