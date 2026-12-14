@@ -1363,6 +1363,34 @@ under 0.1 s and the live cue never looked at it.
 - **Error bounds.** A conservative lower bound on the loss, per Codex, waits until there is
   evidence for the bounds.
 
+**D48 (2026-12-14): a stored set is never dropped, renumbered or overwritten**
+
+P2 for the app's own store. Codex's review (12-14) found two ways the app lost sets it had kept.
+
+- **A resume reused an index.**
+  - The problem: a restore skipped any stored set it couldn't bring back (no raw samples on this
+    device, or no reps on re-analysis), so the next set took that set's index. That overwrote its
+    raw samples in IndexedDB and its CSV name, and the next save wrote the record without it.
+  - Now (`resume.js`): such a set is kept as stored, with a card saying why ("Kept as stored: no
+    reps on re-analysis, raw samples kept"). Raw rows the record doesn't list (the app stopped
+    between the two writes) are kept the same way.
+  - The next index goes past every index the session has used: sets, kept sets, raw rows, and the
+    record's own `nextIndex` mark. A set taken out with "Not a set" keeps its number used too.
+- **An import skipped any session already here,** so an incomplete copy imported first blocked
+  the complete backup for good. Now (`planImport` in export.js):
+  - a session already here gets the set summaries and raw rows it's missing, and nothing stored
+    is overwritten (raw rows go in with IndexedDB `add`, never `put`);
+  - a raw row that differs from the stored one under the same index is reported and the stored
+    one kept;
+  - an export that lists a session, a set summary or a set's raw samples twice is refused,
+    because which copy is right can't be told.
+- **Tests.** `webapp/test/resume.mjs` covers Codex's case (set 1 with no reps: kept, next index
+  2), missing raw samples, an orphan row, the mark, an analysis that throws, and order and
+  duplicates. `export.mjs` adds 10 import checks.
+- **Checked in the app.** A seeded session (a real set, a no-reps set, an orphan row) restored set
+  1 and kept sets 2 and 3 with their cards, next index 3. After an edit the stored record still
+  listed all three with the mark 3.
+
 ## Proposed (say yes or no)
 
 **P1: Python is the reference implementation.** Any port (JS in the web app, C on the

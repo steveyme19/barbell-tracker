@@ -15,7 +15,7 @@ import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { toExport, fromExport } from "../export.js";
+import { toExport, fromExport, planImport } from "../export.js";
 import { toCSV } from "../fileio.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -141,5 +141,52 @@ if (py.status !== 0) {
   check(written && JSON.stringify(written.parts) === JSON.stringify(want.parts) && JSON.stringify(written.sets) === JSON.stringify(want.sets) && !oldWritten,
     `sessions.py --csv writes session-2026-10-26-0100-calibration.json next to the CSVs (none for the old record)${cli.status === 0 ? "" : `: ${cli.stderr.slice(-300)}`}`);
 }
+// ---- import integrity (Codex's review 12-14, finding 11) ----
+{ // what the export can't decide between is refused: a session twice, a set index twice
+  const exp = JSON.parse(text);
+  const refuse = (mut, what) => {
+    const o = JSON.parse(JSON.stringify(exp));
+    mut(o);
+    let msg = "";
+    try { fromExport(o, COLS); } catch (err) { msg = err.message; }
+    check(msg !== "", `${what}: refused ("${msg}")`);
+  };
+  refuse((o) => o.sessions.push(o.sessions[0]), "a session listed twice");
+  refuse((o) => o.sessions[0].record.sets.push({ ...o.sessions[0].record.sets[0] }), "a set summary listed twice");
+  refuse((o) => o.sessions[0].sets.push(o.sessions[0].sets[0]), "a set's raw samples listed twice");
+  refuse((o) => { delete o.sessions; }, "no session list");
+}
+{ // Codex's case: an incomplete copy (summaries, no raw rows) imported first no longer blocks the full backup
+  const id = "session-2026-10-26-0100";
+  const full = back[0];
+  const partial = fromExport(JSON.parse(JSON.stringify(toExport([{ record: full.record, rows: [] }], COLS))), COLS)[0];
+  check(partial.rows.length === 0 && partial.record.sets.length === 2, "an incomplete session (2 summaries, no raw rows) is still read: its record is worth having");
+  const plan = planImport([full], (x) => (x === id ? partial : null), COLS);
+  check(plan.add.length === 0 && plan.skipped.length === 0 && plan.repair.length === 1 && plan.repair[0].rows.length === 2
+    && plan.repair[0].record.sets.length === 2 && plan.conflicts.length === 0,
+    `the full backup after it: repaired with ${plan.repair[0]?.rows.length} raw rows, not skipped`);
+  const again = planImport([full], (x) => (x === id ? full : null), COLS);
+  check(again.skipped.length === 1 && !again.repair.length && !again.add.length, "the same backup again: skipped, nothing to add");
+  const fresh = planImport([full], () => null, COLS);
+  check(fresh.add.length === 1 && fresh.add[0].rows.length === 2, "a session not here: added whole");
+}
+{ // raw rows only (the record lost a summary): the summary comes back, the mark goes up, nothing here is overwritten
+  const full = back[0];
+  const here = { record: { ...full.record, sets: [full.record.sets[0]], nextIndex: 1, note: "edited here" }, rows: [full.rows[0]] };
+  const incoming = { record: { ...full.record, nextIndex: 4 }, rows: full.rows };
+  const plan = planImport([incoming], () => here, COLS);
+  const r = plan.repair[0];
+  check(r && r.rows.length === 1 && r.rows[0].index === 1 && r.record.sets.map((s) => s.index).join() === "0,1"
+    && r.record.note === "edited here" && r.record.nextIndex === 4,
+    "a session here missing set 2: gets set 2's summary and raw row only, keeps its own record's edits, mark 4");
+}
+{ // the same index with different samples (the old index reuse could make one): the stored row stays, the clash is reported
+  const full = back[0];
+  const other = { ...full.rows[1], t: Float64Array.from(full.rows[1].t, (x) => x + 1) };
+  const plan = planImport([full], () => ({ record: full.record, rows: [full.rows[0], other] }), COLS);
+  check(plan.conflicts.length === 1 && plan.conflicts[0].index === 1 && plan.skipped.length === 1 && !plan.repair.length,
+    `a differing row under one index: reported (${JSON.stringify(plan.conflicts)}), the stored one kept`);
+}
+
 console.log(ok ? "PASS" : "FAIL");
 process.exit(ok ? 0 : 1);

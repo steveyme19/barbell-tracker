@@ -105,23 +105,34 @@ export async function deleteSession(id) {
   });
 }
 
-/** Store imported sessions ([{ record, rows }] from export.js) that aren't here yet; one already
- * stored (same id) is left as it is. Returns { added, skipped } (ids). */
-export async function importSessions(list) {
+/** Store imported sessions ([{ record, rows }] from export.js) by export.js's planImport: new ones
+ * whole, and a session already here gets only what it's missing (set summaries, raw rows); nothing
+ * stored is overwritten. One transaction. Returns planImport's { add, repair, skipped, conflicts }. */
+export async function importSessions(list, planImport) {
   const db = await open();
-  const have = new Set(((await run("sessions", "readonly", (s) => s.getAllKeys())) ?? []));
-  const fresh = list.filter(({ record }) => !have.has(record.id));
+  const stored = new Map();
+  for (const { record } of list) {
+    const data = await getSessionData(record.id);
+    if (data) stored.set(record.id, data);
+  }
+  const plan = planImport(list, (id) => stored.get(id) ?? null, COLS);
   await new Promise((resolve, reject) => {
     const tx = db.transaction(["sessions", "sets"], "readwrite");
-    for (const { record, rows } of fresh) {
+    for (const { record, rows } of [...plan.add, ...plan.repair]) {
       tx.objectStore("sessions").put(record);
-      for (const r of rows) tx.objectStore("sets").put(r);
+      for (const r of rows) tx.objectStore("sets").add(r);    // add, not put: never over a stored row
     }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
-  return { added: fresh.map(({ record }) => record.id), skipped: list.filter(({ record }) => have.has(record.id)).map(({ record }) => record.id) };
+  return plan;
+}
+
+/** The set indices this session has raw rows for (resume.js: an index is never reused). */
+export async function setIndices(sessionId) {
+  const keys = (await run("sets", "readonly", (s) => s.getAllKeys(sessionRange(sessionId)))) ?? [];
+  return keys.map((k) => k[1]);
 }
 
 export { COLS };

@@ -7,8 +7,9 @@ import { SessionTracker, setSummary, closedSetReps, formatTime, formatRpe, liveR
 import { gapsNear, gapText } from "./gaps.js";
 import { parseRecording, toCSV } from "./fileio.js";
 import { askPersist, putSession, getSession, listSessions, putSetSamples, getSetSamples, getSessionData, deleteSession,
-  deleteSetSamples, importSessions, COLS } from "./store.js";
-import { toExport, fromExport } from "./export.js";
+  deleteSetSamples, importSessions, setIndices, COLS } from "./store.js";
+import { planRestore, nextSetIndex } from "./resume.js";
+import { toExport, fromExport, planImport } from "./export.js";
 import { fitProfile } from "./lv.js";
 import { fitCalibration, applyCalibration, applyPodCalibration, podCalibrationFor, podCalibrationProblem, podHex,
   CalibrationRun, G_LOCAL } from "./calib.js";
@@ -143,9 +144,11 @@ function scheduleAnalysis(lastMs = 0) {
 // ---------- tracker events ----------
 
 function onSet(set) {
-  // continues the count after a resume, past every stored index (a restore can skip a set: its
-  // index must not be reused, or the new set overwrites its CSV and stored samples)
-  set.index = session.sets.reduce((m, s) => Math.max(m, s.index + 1), 0);
+  // past every index this session has used: its sets, the stored ones a restore couldn't bring
+  // back, their raw rows and the record's mark (resume.js). A reused index would overwrite a set's
+  // CSV and stored samples
+  set.index = nextSetIndex({ sets: session.sets, kept: session.kept, mark: session.nextIndex });
+  session.nextIndex = set.index + 1;
   set.wallStart = session.t0Wall + set.startT * 1000;
   set.wallEnd = session.t0Wall + set.endT * 1000;
   set.part = session.part;                               // its part's calibration (session.calibration)
@@ -210,7 +213,7 @@ function newSession({ autosave, persist = false, from = null }) {
     // seconds in the id/folder: two sessions in the same minute must not overwrite each other
     const id = `session-${stamp}${pad(d.getSeconds())}`;
     session = { id, stamp, date: stamp.slice(0, 10), startedAt: d, folder: id,
-      autosave, persist, ended: false, sets: [], part: 1, calibration: {} };
+      autosave, persist, ended: false, sets: [], kept: [], nextIndex: 0, part: 1, calibration: {} };
   }
   tracker = new SessionTracker({
     liftFor: () => seg?.lift ?? lift,
@@ -521,7 +524,10 @@ function sessionRecord(ses = session) {
     id: ses.id, stamp: ses.stamp, date: ses.date, folder: ses.folder, parts: ses.part ?? 1,
     startedAtMs: ses.startedAt.getTime(), ended: Boolean(ses.ended), autosave: ses.autosave,
     calibration: ses.calibration ?? {},
-    sets: ses.sets.map((s) => Object.fromEntries(SET_FIELDS.map((k) => [k, s[k] ?? null]))),
+    // the sets a restore couldn't bring back stay listed, as stored (resume.js), and the mark goes on
+    sets: [...ses.sets, ...(ses.kept ?? [])].sort((a, b) => a.index - b.index)
+      .map((s) => Object.fromEntries(SET_FIELDS.map((k) => [k, s[k] ?? null]))),
+    nextIndex: nextSetIndex({ sets: ses.sets, kept: ses.kept ?? [], mark: ses.nextIndex }),
   };
 }
 
@@ -534,25 +540,49 @@ function persistSession(ses = session) {
 
 function sessionFromRecord(rec, { autosave, persist }) {
   return { id: rec.id, stamp: rec.stamp, date: rec.date, folder: rec.folder, startedAt: new Date(rec.startedAtMs),
-    autosave, persist, ended: rec.ended, sets: [], part: rec.parts ?? 1, calibration: { ...rec.calibration } };
+    autosave, persist, ended: rec.ended, sets: [], kept: [], nextIndex: rec.nextIndex ?? 0, part: rec.parts ?? 1,
+    calibration: { ...rec.calibration } };
 }
 
 // Load a stored session's sets back in: raw samples from the store, re-analyzed (same
-// pipeline, so the same reps), cards rebuilt. Rest and wall times come from the record.
+// pipeline, so the same reps), cards rebuilt. Rest and wall times come from the record. A set
+// that can't come back (no raw samples here, no reps now) is kept as stored, with a card saying
+// why, and its index stays used (resume.js)
 async function restoreSets(rec) {
   const ses = session;
   $("setList").innerHTML = "";
-  for (const r of rec.sets) {
-    const raw = await getSetSamples(rec.id, r.index);
-    if (session !== ses) return;              // the app moved on (Start, another past session)
-    if (!raw) continue;
-    const set = { ...r, samples: raw.samples, tAbs: raw.tAbs, restored: true };
-    const { res, used, reps } = analyzeSet(set.samples, set.exercise);
-    if (!reps.length) continue;
-    Object.assign(set, setSummary(used, reps, set.tAbs), { reps, analysis: res, restBefore: r.restBefore });
+  const rows = await setIndices(rec.id).catch(() => []);
+  if (session !== ses) return;                // the app moved on (Start, another past session)
+  const raws = new Map();
+  for (const i of [...new Set([...rec.sets.map((r) => r.index), ...rows])].sort((a, b) => a - b)) {
+    const raw = await getSetSamples(rec.id, i).catch(() => null);
+    if (session !== ses) return;
+    if (raw) raws.set(i, raw);
+  }
+  const plan = planRestore(rec.sets, raws, analyzeSet, rec.nextIndex ?? 0);
+  session.kept = plan.kept;
+  session.nextIndex = plan.nextIndex;
+  const cards = [...plan.restored.map((x) => ({ index: x.summary.index, x })), ...plan.kept.map((k) => ({ index: k.index, k }))];
+  for (const { x, k } of cards.sort((a, b) => a.index - b.index)) {    // oldest first: the list puts the newest on top
+    if (k) { addKeptCard(k); continue; }
+    const set = { ...x.summary, samples: x.raw.samples, tAbs: x.raw.tAbs, restored: true };
+    Object.assign(set, setSummary(x.used, x.reps, set.tAbs), { reps: x.reps, analysis: x.res, restBefore: x.summary.restBefore });
     session.sets.push(set);
     addSetCard(set);
   }
+}
+
+// A stored set a restore couldn't bring back: its number, name and why, nothing to edit. Its
+// summary stays in the record and its raw samples (if any) in the store and its CSV
+function addKeptCard(k) {
+  const card = document.createElement("article");
+  card.className = "set set-kept";
+  card.innerHTML = '<header><strong class="set-title"></strong> <span class="muted"></span></header><p class="set-gap"></p>';
+  card.querySelector(".set-title").textContent = `Set ${k.index + 1}`;
+  card.querySelector(".muted").textContent = [k.exercise, k.nReps ? `${k.nReps} reps` : "",
+    k.bestMcv ? `best ${Number(k.bestMcv).toFixed(2)} m/s` : ""].filter(Boolean).join(" · ");
+  card.querySelector(".set-gap").textContent = `Kept as stored: ${k.keptWhy}.`;
+  $("setList").prepend(card);
 }
 
 async function viewSession(rec) {
@@ -766,9 +796,13 @@ async function importFile(file) {
   try {
     // an import is history, not a live session: never offered for resume
     const list = fromExport(JSON.parse(await file.text()), COLS).map(({ record, rows }) => ({ record: { ...record, ended: true }, rows }));
-    const { added, skipped } = await importSessions(list);
-    showMessage(`Imported ${added.length} session${added.length === 1 ? "" : "s"}` +
-      (skipped.length ? ` (${skipped.length} already here, left as they are).` : "."));
+    const { add, repair, skipped, conflicts } = await importSessions(list, planImport);
+    const n = (k, what) => `${k} ${what}${k === 1 ? "" : "s"}`;
+    showMessage([`Imported ${n(add.length, "session")}`,
+      repair.length ? `filled in ${n(repair.length, "incomplete session")} here` : "",
+      skipped.length ? `${skipped.length} already here, left as they are` : "",
+      conflicts.length ? `${n(conflicts.length, "set")} differ from the copy here (kept the one here: ${conflicts
+        .map((c) => `${c.id} set ${c.index + 1}`).join(", ")})` : ""].filter(Boolean).join("; ") + ".");
     renderHistory();
   } catch (err) {
     showError(`Couldn't import ${file.name}: ${err.message}`);
