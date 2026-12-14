@@ -81,15 +81,30 @@ export function formatTime(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** Why a set's velocity loss can't cue a stop or join the load-velocity profile, or "" (D47): any
- * rep in a window with a hole in its samples ("data gap"). A false stop is worse than a missed
- * one (D46), and the hole could have moved the best rep, the last, or both. */
-export function lossDoubt(reps) {
-  return reps.some((r) => r.flags.includes("data gap")) ? "data gap" : "";
+/** Why a set's velocity loss can't cue a stop or join the load-velocity profile, or "" (D47): a hole
+ * in the samples that could hide a move (analyze()'s hole), or a rep flagged "data gap". A false stop
+ * is worse than a missed one (D46): the hole could have moved the best rep or the last, or erased
+ * one, and an erased or dropped rep carries no flag, so the analysis says it. */
+export function lossDoubt(reps, hole = false) {
+  return hole || reps.some((r) => r.flags.includes("data gap")) ? "data gap" : "";
 }
 
-/** Numbers for the set card and session.csv. tAbs[i] = session time of segment sample i. */
-export function setSummary(lift, reps, tAbs) {
+/** A hole outside the analyzed samples that decided where the set begins or ends (D47, sets.py
+ * outer_hole). The tracker reads missing time as quiet: a dropout up to SET_GAP after the last rep can
+ * close the set there or swallow its last reps, one up to SET_GAP before the first can have taken its
+ * first reps. before / after: the times of the samples before / after the segment's own (tAbs) as far as
+ * those spans reach, each one a sample past it (SessionTracker.outerSpans). Bar and stack lifts at a real
+ * rate only, as analyze()'s holes. */
+export function outerHole(before, tAbs, after, res) {
+  if (res.error || res.lift === "phone" || res.fs < SETTINGS.WALK_MIN_FS) return false;
+  const gap = SETTINGS.HOLE_DT / res.fs;
+  const has = (ts) => ts.some((x, i) => i > 0 && x - ts[i - 1] > gap);
+  return has([...before, ...tAbs.slice(0, 1)]) || has([...tAbs.slice(-1), ...after]);
+}
+
+/** Numbers for the set card and session.csv. tAbs[i] = session time of segment sample i; hole =
+ * the analysis found a hole that could hide a move (D47). */
+export function setSummary(lift, reps, tAbs, hole = false) {
   const mcvs = reps.map((r) => r.mcv);
   const best = Math.max(...mcvs), last = mcvs[mcvs.length - 1];
   return {
@@ -97,7 +112,7 @@ export function setSummary(lift, reps, tAbs) {
     startT: tAbs[reps[0].start], endT: tAbs[reps[reps.length - 1].end],
     bestMcv: best, lastMcv: last, velLoss: 1 - last / best,
     avgRom: reps.reduce((s, r) => s + r.rom, 0) / reps.length,
-    rpeEst: rpeEstimate(lift, last), lossDoubt: lossDoubt(reps),
+    rpeEst: rpeEstimate(lift, last), lossDoubt: lossDoubt(reps, hole),
   };
 }
 
@@ -109,13 +124,14 @@ export function setSummary(lift, reps, tAbs) {
  * unanchored window are finished and their lockouts leveled (6b), so a no-pause set still cues
  * mid-set, one rep after the crossing.
  */
-export function liveReading(res, named, tAbs) {
+export function liveReading(res, named, tAbs, before = []) {
   const lift = res.error ? named : res.lift;            // the name, or what the sensor saw (D21)
   const reps = res.error ? [] : dropRackMoves(res.reps, lift);
   const last = reps[reps.length - 1];
   const locked = last && last.flags.includes("no end anchor") ? reps.slice(0, -1) : reps;
-  const sum = locked.length >= 2 ? setSummary(lift, locked, tAbs) : null;
-  return { lift, reps, velLoss: sum ? sum.velLoss : null, lossDoubt: sum ? sum.lossDoubt : "" };
+  const hole = res.hole || outerHole(before, tAbs, [], res);   // before: segmentSamples()'s
+  const sum = locked.length >= 2 ? setSummary(lift, locked, tAbs, hole) : null;
+  return { lift, reps, velLoss: sum ? sum.velLoss : null, lossDoubt: res.error ? "" : lossDoubt(locked, hole) };
 }
 
 /** Cue a stop? The loss is known, nothing makes it uncertain (D47), and it's at or past the target
@@ -141,6 +157,7 @@ export class SessionTracker {
     this.segLast = null;    // last active block
     this.sets = [];
     this.now = 0;           // session time of the latest sample
+    this.histT = [];        // session times only, back past the next segment's lead span (outerSpans, D47)
   }
 
   get gapBlocks() { return Math.round(S.SET_GAP / S.BLOCK); }
@@ -151,13 +168,31 @@ export class SessionTracker {
   /** Quiet time since the last active block of the open segment, s. */
   get quietFor() { return this.segLast === null ? 0 : this.now - (this.segLast + 1) * S.BLOCK; }
 
-  /** Samples of the open segment so far, lead-in included (for live analysis). */
+  /** Samples of the open segment so far, lead-in included (for live analysis), and before: the times
+   * of the samples ahead of them in its lead span (liveReading's outer hole, D47). */
   segmentSamples() {
-    if (!this.inSegment) return { samples: [], tAbs: [] };
+    if (!this.inSegment) return { samples: [], tAbs: [], before: [] };
     const from = this.segStart * S.BLOCK - S.LEAD;
     let i = 0;
     while (i < this.bufT.length && this.bufT[i] < from) i++;
-    return { samples: this.buf.slice(i), tAbs: this.bufT.slice(i) };
+    return { samples: this.buf.slice(i), tAbs: this.bufT.slice(i), before: this.outerSpans(from, null).before };
+  }
+
+  /** The times of the samples whose gaps decided the open segment's edges (sets.py outer_spans): before,
+   * from the last one at or before SET_GAP ahead of its first active block up to the segment's first
+   * sample (from); after, the samples past the segment's end (to) and, while push() closes it, the one
+   * arriving now, which is not buffered yet: when a dropout itself closes the set, it ends the hole. */
+  outerSpans(from, to) {
+    const ws = (this.segStart - this.gapBlocks) * S.BLOCK;
+    let k = 0;
+    while (k + 1 < this.histT.length && this.histT[k + 1] <= ws) k++;
+    const before = [];
+    for (let i = k; i < this.histT.length && this.histT[i] < from; i++) before.push(this.histT[i]);
+    if (to === null) return { before, after: [] };
+    const after = this.bufT.filter((x) => x >= to);
+    const last = this.bufT[this.bufT.length - 1];
+    if (this.now > last) after.push(this.now);
+    return { before, after };
   }
 
   push(s) {
@@ -174,6 +209,7 @@ export class SessionTracker {
     this.blockA.push(Math.sqrt(s.ax * s.ax + s.ay * s.ay + s.az * s.az));   // same as magnitude() and Python
     this.buf.push(s);
     this.bufT.push(rel);
+    this.histT.push(rel);
     if (!this.inSegment) this.trim();
   }
 
@@ -207,6 +243,7 @@ export class SessionTracker {
     for (let i = 0; i < this.bufT.length; i++) if (this.bufT[i] >= from && this.bufT[i] < to) idx.push(i);
     const samples = idx.map((i) => this.buf[i]);
     const tAbs = idx.map((i) => this.bufT[i]);
+    const { before, after } = this.outerSpans(from, to);   // the gaps that opened and closed it (D47)
     this.segStart = this.segLast = null;
     this.trim();
     const named = this.liftFor(this.sets.length);
@@ -224,18 +261,24 @@ export class SessionTracker {
     const reps = res.error ? [] : closedSetReps(res.reps, lift);
     // plates, a bump, the sensor handled: not a set. Its samples go along so the app can keep them (P2)
     if (!reps.length) { this.onDrop({ samples, tAbs, lift, error: res.error ?? null }); return; }
-    const set = { ...setSummary(lift, reps, tAbs), reps, samples, tAbs, analysis: res, index: this.sets.length };
+    const hole = res.hole || outerHole(before, tAbs, after, res);
+    const set = { ...setSummary(lift, reps, tAbs, hole), reps, samples, tAbs, analysis: res, index: this.sets.length };
     const prev = this.sets[this.sets.length - 1];
     set.restBefore = prev ? set.startT - prev.endT : null;
     this.sets.push(set);
     this.onSet(set);
   }
 
-  /** Outside a segment, keep only what a new segment's lead-in could need. */
+  /** Outside a segment, keep only what a new segment's lead-in could need: its samples, and the times
+   * back past its lead span, plus the one before them (a hole across the span's start, D47). */
   trim() {
     const keepFrom = (this.block - 1) * S.BLOCK - S.LEAD;
     let i = 0;
     while (i < this.bufT.length && this.bufT[i] < keepFrom) i++;
     if (i > 0) { this.buf.splice(0, i); this.bufT.splice(0, i); }
+    const histFrom = (this.block - 1) * S.BLOCK - S.SET_GAP;
+    let j = 0;
+    while (j < this.histT.length && this.histT[j] < histFrom) j++;
+    if (j > 1) this.histT.splice(0, j - 1);
   }
 }

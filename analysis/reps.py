@@ -19,6 +19,7 @@ Usage:
     python reps.py data/reps_pause.zip
     python reps.py data/reps_pause.zip --json    # results only, for the JS parity test
     python reps.py data/reps_pause.zip --until=8 # only the first 8 s (what the live app saw then)
+    python reps.py data/bar-....csv --omit=5245:8  # rows 5245..5252 left out, timestamps kept: a hole (D47)
     python reps.py data/bar-....csv --calib=data/pod-calibration-....json
                                                  # a pod recording from before the app applied one (D42);
                                                  # refused when its pod.json / link.json say it's corrected
@@ -1121,6 +1122,17 @@ def load_imu(path, n=None):
     return cols("Acceleration"), cols("Gyro")
 
 
+def omit_rows(spec, *arrays):
+    """Leave rows out of each array (None stays None): spec "first:count[,first:count]", rows of the
+    file. A hole in the samples with the timestamps kept, as a dropout makes one (D47, parity.mjs)."""
+    spans = [tuple(int(x) for x in part.split(":")) for part in spec.split(",") if part]
+    n = len(arrays[0])
+    keep = np.ones(n, bool)
+    for first, count in spans:
+        keep[first:first + count] = False
+    return tuple(None if x is None else x[keep[:len(x)]] for x in arrays)
+
+
 def lift_from_name(name):
     """'bar-bench-2026-11-03-1830.csv' -> 'bench'. The word right after 'bar-' wins (session
     files end in the exercise name, e.g. bar-machine-...-set02-lat-pulldown.csv); else any
@@ -1195,13 +1207,18 @@ def analyze(t, a_raw, lift=LIFT, acc=None, gyro=None):
     for w in turns:
         w["turns"] = True
         w["impacts"] = hits[w["i0"]:w["i1"] + 1]       # the bar hit something: a jolt the gyro confirms
-    # A hole in the samples inside a window (D47): its integration, and whether it gets turnaround anchors, rest on
-    # what's missing. 8 samples gone at 10-31's rerack took the jolt away, the window lost its turnaround anchors and
-    # a 26 s straight-line fix made a fourth rep and a 72% loss of an intact 26%. Only a label: the reps it holds
-    # are flagged "data gap", their numbers stand. A hole inside a still costs nothing (v is 0 there)
-    holes = np.flatnonzero(np.diff(t) > HOLE_DT / fs) if real else np.zeros(0, int)
+    # A hole in the samples (D47). What's missing can move everything after it: 8 samples gone at 10-31's rerack
+    # took the jolt away, the window lost its turnaround anchors and a 26 s straight-line fix made a fourth rep and
+    # a 72% loss of an intact 26%. A hole where the bar leaves a still hides inside the still's padded edge (11-02,
+    # rep 3: 0.146 -> 0.096 m/s), and one can erase a whole rep. Even a short one inside a still can move a rep:
+    # it can take out the samples that kept a borderline stretch from reading still, and the still it makes
+    # anchors the next rep (11-02 1106, 8 rows: rep 3 0.215 -> 0.226). So every hole counts. Only a label: the
+    # set's velocity loss is uncertain (hole), reps in or within a still window of a window with a hole are
+    # flagged "data gap", every number stands
+    n_still = int(STILL_WINDOW * fs)
+    holes = [int(h) for h in np.flatnonzero(np.diff(t) > HOLE_DT / fs)] if real else []
     for w in windows:
-        w["hole"] = bool(((holes >= w["i0"]) & (holes < w["i1"])).any())
+        w["hole"] = any(w["i0"] - n_still <= h < w["i1"] + n_still for h in holes)
     v = level_heights(a, t, v, windows, lift)
     for w in turns:
         v[w["i0"]:w["i1"] + 1] = turnaround_velocity(a, t, fs, w, lift)
@@ -1216,7 +1233,7 @@ def analyze(t, a_raw, lift=LIFT, acc=None, gyro=None):
     for r in reps:
         r["sticking"] = sticking_point(x, v, t, r)       # analytics.md section 4
     return dict(t=t, fs=fs, g=g, a=a, runs=runs, v=v, x=x, windows=windows, reps=reps,
-                ignored=n_candidates - len(runs), lift=lift, mount=mount, noise=noise)
+                ignored=n_candidates - len(runs), lift=lift, mount=mount, noise=noise, hole=bool(holes))
 
 
 def applied_calibration(csv):
@@ -1269,10 +1286,13 @@ def main():
     until = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--until=")), None)
     lift = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--lift=")), None) or lift_from_name(path.name)
     t, a_raw = load_phyphox(path, AXIS)
+    acc, gyro = load_imu(path, len(t))
+    omit = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--omit=")), None)
+    if omit:
+        t, a_raw, acc, gyro = omit_rows(omit, t, a_raw, acc, gyro)
     if until is not None:
         keep = (t - t[0]) < until
-        t, a_raw = t[keep], a_raw[keep]
-    acc, gyro = load_imu(path, len(t))
+        t, a_raw, acc, gyro = (None if x is None else x[keep] for x in (t, a_raw, acc, gyro))
     calib = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--calib=")), None)
     if calib:
         done = applied_calibration(path)
@@ -1294,7 +1314,7 @@ def main():
     if as_json:
         print(json.dumps({
             "fs": float(fs), "g": float(g), "runs": [[int(s), int(e)] for s, e in runs],
-            "lift": r["lift"], "mount": r["mount"],
+            "lift": r["lift"], "mount": r["mount"], "hole": r["hole"],
             "reps": [{"start": int(r["start"]), "end": int(r["end"]), "rom": float(r["rom"]),
                       "dur": float(r["dur"]), "mcv": float(r["mcv"]), "peak": float(r["peak"]),
                       "leveled": r["leveled"], "flags": r["flags"], "sticking": r["sticking"]} for r in reps],

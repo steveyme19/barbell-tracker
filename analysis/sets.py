@@ -28,6 +28,7 @@ Usage:
     python sets.py data/fake_session.csv --lifts=squat,bench   # per set; the last one repeats
                                                          # (machine/free: the gyro decides, D21)
     python sets.py data/fake_session.csv --json          # for the parity test
+    python sets.py data/bar-....csv --omit=5245:8        # rows left out, timestamps kept: a hole (D47)
 """
 
 import sys
@@ -144,15 +145,41 @@ def rpe_estimate(lift, last_mcv):
     return (clamp(rpe - 1), clamp(rpe + 1))
 
 
-def loss_doubt(reps):
+def loss_doubt(reps, hole=False):
     """Why a set's velocity loss can't cue a stop or join the load-velocity profile, or "" (D47). A false
-    stop is worse than a missed one (D46), so any rep of the set in a window with a hole in its samples
-    ("data gap") makes the loss uncertain: the hole could have moved the best rep, the last, or both."""
-    return "data gap" if any("data gap" in r["flags"] for r in reps) else ""
+    stop is worse than a missed one (D46), so a hole in the samples that could hide a move (analyze()'s
+    "hole") makes the loss uncertain: it could have moved the best rep or the last, or erased one. The
+    analysis says it, not the reps: a rep the hole erased, or that drop_rack_moves dropped, carries no
+    flag. A rep flagged "data gap" counts too."""
+    return "data gap" if hole or any("data gap" in r["flags"] for r in reps) else ""
 
 
-def set_summary(lift, reps, t_abs):
-    """Numbers for the set card and session.csv. t_abs = absolute times of the samples."""
+def outer_hole(before, seg_t, after, r):
+    """A hole outside the analyzed samples that decided where the set begins or ends (D47). The tracker
+    reads missing time as quiet: a dropout up to SET_GAP after the last rep can close the set there, rep 3
+    unfinished (11-02's deadlift: 2 reps and 15.6%, 39.5% intact), or swallow its last reps whole; one up
+    to SET_GAP before the first can have taken its first reps. before / after: the times of the samples
+    before / after the segment's own (seg_t) as far as those spans reach (outer_spans), each one a sample
+    past it. Bar and stack lifts at a real rate only, as analyze()'s holes."""
+    if r["lift"] == "phone" or r["fs"] < R.WALK_MIN_FS:
+        return False
+    ts = np.concatenate([before, seg_t[:1]]), np.concatenate([seg_t[-1:], after])
+    return any(len(x) > 1 and bool((np.diff(x) > R.HOLE_DT / r["fs"]).any()) for x in ts)
+
+
+def outer_spans(t, b0, b1, i0, i1):
+    """Index ranges of the samples before and after segment [i0, i1] whose gaps decided its edges: back to
+    SET_GAP before its first active block b0 and on to SET_GAP past its last, b1 (the quiet that closed
+    it), each with the sample just past the span, so a hole across the span's end is in."""
+    gap = int(round(SET_GAP / BLOCK))
+    k0 = max(int(np.searchsorted(t, (b0 - gap) * BLOCK, side="right")) - 1, 0)   # last t <= the span's start
+    k1 = min(int(np.searchsorted(t, (b1 + 1 + gap) * BLOCK)), len(t) - 1)          # first t >= its end
+    return t[k0:i0], t[i1 + 1:k1 + 1]
+
+
+def set_summary(lift, reps, t_abs, hole=False):
+    """Numbers for the set card and session.csv. t_abs = absolute times of the samples; hole = the
+    analysis found a hole that could hide a move (D47)."""
     mcvs = np.array([r["mcv"] for r in reps])
     roms = np.array([r["rom"] for r in reps])
     return dict(
@@ -160,7 +187,7 @@ def set_summary(lift, reps, t_abs):
         start_t=float(t_abs[reps[0]["start"]]), end_t=float(t_abs[reps[-1]["end"]]),
         best_mcv=float(mcvs.max()), last_mcv=float(mcvs[-1]),
         vel_loss=float(1 - mcvs[-1] / mcvs.max()), avg_rom=float(roms.mean()),
-        rpe_est=rpe_estimate(lift, float(mcvs[-1])), loss_doubt=loss_doubt(reps),
+        rpe_est=rpe_estimate(lift, float(mcvs[-1])), loss_doubt=loss_doubt(reps, hole),
     )
 
 
@@ -185,7 +212,9 @@ def find_sets(t, a_raw, lifts, acc=None, gyro=None):
         reps = closed_set_reps(r["reps"], lift)
         if not reps:
             continue                         # plates, a bump, the sensor handled: not a set
-        s = dict(i0=i0, i1=i1, reps=reps, mount=r["mount"], **set_summary(lift, reps, t[i0:i1 + 1]))
+        before, after = outer_spans(t, b0, b1, i0, i1)
+        hole = r["hole"] or outer_hole(before, t[i0:i1 + 1], after, r)
+        s = dict(i0=i0, i1=i1, reps=reps, mount=r["mount"], **set_summary(lift, reps, t[i0:i1 + 1], hole))
         s["rest_before"] = s["start_t"] - sets[-1]["end_t"] if sets else None
         sets.append(s)
     return sets
@@ -205,13 +234,17 @@ def main():
     lifts = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--lifts=")), None)
     lifts = lifts or [R.lift_from_name(path.name)]
     t, a_raw = R.load_phyphox(path, R.AXIS)
-    sets = find_sets(t, a_raw, lifts, *R.load_imu(path))
+    acc, gyro = R.load_imu(path, len(t))
+    omit = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--omit=")), None)
+    if omit:
+        t, a_raw, acc, gyro = R.omit_rows(omit, t, a_raw, acc, gyro)
+    sets = find_sets(t, a_raw, lifts, acc, gyro)
 
     if "--json" in sys.argv:
         import json
         print(json.dumps([{
             "i0": s["i0"], "i1": s["i1"], "lift": s["lift"], "mount": s["mount"], "start_t": s["start_t"], "end_t": s["end_t"],
-            "rest_before": s["rest_before"], "rpe_est": s["rpe_est"],
+            "rest_before": s["rest_before"], "rpe_est": s["rpe_est"], "loss_doubt": s["loss_doubt"],
             "reps": [{"rom": float(r["rom"]), "mcv": float(r["mcv"]), "dur": float(r["dur"])} for r in s["reps"]],
         } for s in sets]))
         return

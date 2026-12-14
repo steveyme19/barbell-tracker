@@ -1112,12 +1112,13 @@ export function analyze(tIn, aRaw, S = SETTINGS, imu = null) {
     w.turns = true;
     w.impacts = hits.subarray(w.i0, w.i1 + 1);   // the bar hit something: a jolt the gyro confirms
   }
-  // A hole in the samples inside a window (D47): its integration, and whether it gets turnaround
-  // anchors, rest on what's missing. Only a label: its reps are flagged "data gap" (see reps.py)
-  for (const w of windows) {
-    w.hole = false;
-    if (real) for (let i = w.i0; i < w.i1 && !w.hole; i++) w.hole = t[i + 1] - t[i] > S.HOLE_DT / fs;
-  }
+  // A hole in the samples (D47): every one counts, even a short one in a still can move a rep (see
+  // reps.py). Only a label: the set's loss is uncertain (hole), reps in or within a still window of a
+  // window with a hole are flagged "data gap"
+  const nStill = Math.trunc(S.STILL_WINDOW * fs);
+  const holes = [];
+  if (real) for (let h = 0; h + 1 < t.length; h++) if (t[h + 1] - t[h] > S.HOLE_DT / fs) holes.push(h);
+  for (const w of windows) w.hole = holes.some((h) => w.i0 - nStill <= h && h < w.i1 + nStill);
   levelHeights(a, t, v, windows, S);
   for (const w of turns) v.set(turnaroundVelocity(a, t, fs, w, lift, S), w.i0);
   const x = integrate(v, t);
@@ -1127,7 +1128,7 @@ export function analyze(tIn, aRaw, S = SETTINGS, imu = null) {
   const hitch = walk && (S.TA_REST[lift] ?? "top") === "bottom" && S.TA_BAR.includes(lift);
   const reps = findReps(x, v, t, windows, S, usualBottom(x, S), walk ? S.V_STOP_FRAC : 0, hitch);
   for (const r of reps) r.sticking = stickingPoint(x, v, t, r, S);   // analytics.md section 4
-  return { t, fs, g, a, runs, windows, v, x, reps, ignored: nCandidates - runs.length, lift, mount, noise };
+  return { t, fs, g, a, runs, windows, v, x, reps, ignored: nCandidates - runs.length, lift, mount, noise, hole: holes.length > 0 };
 }
 
 /** imu argument for analyze() from an array of samples { t, ax, ay, az, gx, gy, gz }. */

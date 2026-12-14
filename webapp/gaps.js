@@ -59,7 +59,7 @@ export function gapsNear(set, { gaps, epochs, odr = 208, t0, lastT = null, ended
 export function gapText(set) {
   const gaps = set.gaps ?? [];
   const doubt = set.lossDoubt ? "velocity loss uncertain, no stop cue" : "";      // D47
-  if (!gaps.length) return doubt ? `gap in the data inside the reps: ${doubt}` : "";
+  if (!gaps.length) return doubt ? `gap in the data in or near the set: ${doubt}` : "";   // it may lie past the reps
   const at = (g) => formatTime(Math.max(0, g.t - set.startT));
   const parts = gaps.map((g) => (g.kind === "restart" ? `pod restarted at ${at(g)}`
     : g.dur === null ? `link lost at ${at(g)}` : `data gap ${g.dur.toFixed(1)} s at ${at(g)}`));

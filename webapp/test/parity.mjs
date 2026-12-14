@@ -88,6 +88,30 @@ const TRUTH1102 = {
   [SET1102_2]: { mcv: [0.2389, 0.2123, 0.1424], rom: [0.4300, 0.4246, 0.4510], tops: [32.744, 40.412, 49.012] },
 };
 
+const SQUAT360 = "analysis/data/gym-2026-10-31/session-2026-10-31-141346/bar-squat-2026-10-31-1413-set01.csv";
+// A hole in the samples (D47): rows left out, timestamps kept (reps.py / sets.py --omit). Python and JS
+// must agree on the analysis's hole, every rep's "data gap" flag and, as a session, each set's loss doubt.
+// Known answers: hole, the whole recording's analysis; doubt, the session's one set (every hole counts)
+const HOLED = [
+  [SQUAT360, "squat", { omit: [[5245, 8]] }],         // Codex's case: the rerack jolt (72% from 26%)
+  [SQUAT360, "squat", { omit: [[6100, 4]] }],         // in the trailing still
+  [SQUAT360, "squat", { omit: [[100, 4]] }],          // in the leading still
+  [SET1102_2, "deadlift", { omit: [[9499, 200]] }],   // where the bar leaves the floor (rep 3 0.146 -> 0.096)
+  [SET1102_2, "deadlift", { omit: [[8804, 150]] }],   // erases rep 2 (45% from 39.5%, no rep flagged)
+  [SET1102_2, "deadlift", { omit: [[6335, 30]] }],    // the still before rep 1, at its edge
+  [SET1102_2, "deadlift", { omit: [[7670, 1575]] }],  // 7.5 s that erase rep 2 between two floor stills
+  // as a session, the segment's time cut falls inside the hole or the hole lies past it: the analysis of the
+  // segment never sees it, the spans that opened and closed the set do (sets.py outer_hole, sets.js outerHole)
+  [SET1102_2, "deadlift", { omit: [[10531, 600]] }],  // 2.9 s as the bar is set down: closes at the hole
+  [SET1102_2, "deadlift", { omit: [[7795, 3340]] }],  // starts 0.04 s past the cut, swallows reps 2 and 3
+  [SET1102_2, "deadlift", { omit: [[1, 6000]] }],     // ends before the lead-in: the set's start
+  [SET1102_2, "deadlift", { omit: [[4090, 3400]] }],  // takes rep 1 and ends 7 s before rep 2: 2 reps, best 0.203
+  // 23 s gone mid-set: the dropout itself closes the set, before the sample after it is buffered
+  ["analysis/data/bar-deadlift-2026-10-23-1857-set01.csv", "deadlift", { omit: [[4200, 4935]] }],
+  // 8 rows of a borderline stretch: what's left reads still and anchors rep 3 (0.215 -> 0.226 m/s)
+  [SET1102_1, "deadlift", { omit: [[12655, 8]] }],
+].map(([rel, lift, opt]) => [rel, lift, { ...opt, hole: true, doubt: "data gap" }]);
+
 const defaults = [
   "analysis/data/fake_reps_pause.csv",
   "analysis/data/fake_reps_nopause.csv",
@@ -134,7 +158,17 @@ const defaults = [
   "analysis/data/bar-machine-2026-10-17-1334-set01-lat-raise.csv",   // phone on a cable stack (D20)
   // [file, lift]: track it under another name. Here the gyro has to say "machine" (D21).
   ["analysis/data/bar-machine-2026-10-17-1334-set01-lat-raise.csv", "free"],
+  ...HOLED,
 ];
+// the recording with rows [first, first + count) left out, timestamps kept (reps.py omit_rows)
+function holed(rec, omit) {
+  const keep = [];
+  for (let i = 0; i < rec.t.length; i++) if (!omit.some(([f, m]) => i >= f && i < f + m)) keep.push(i);
+  const out = { ...rec };
+  for (const k of ["t", "ax", "ay", "az", "gx", "gy", "gz"]) if (rec[k]) out[k] = keep.map((i) => rec[k][i]);
+  return out;
+}
+const omitArg = (omit) => `--omit=${omit.map(([f, m]) => `${f}:${m}`).join(",")}`;
 const files = (process.argv.length > 2 ? process.argv.slice(2) : defaults)
   .map((f) => (Array.isArray(f) ? [path.resolve(ROOT, f[0]), f[1], f[2] ?? {}] : [path.resolve(ROOT, f), null, {}]))
   .filter(([f]) => {
@@ -146,18 +180,23 @@ const files = (process.argv.length > 2 ? process.argv.slice(2) : defaults)
 let failures = 0;
 for (const [file, forced, opts] of files) {
   const buf = readFileSync(file);
-  const rec = await parseRecording(file, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  const rec0 = await parseRecording(file, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  const rec = opts.omit ? holed(rec0, opts.omit) : rec0;
   const lift = forced ?? liftFromName(path.basename(file));   // bench / squat / deadlift in the name, else phone
   const S = { ...SETTINGS, LIFT: lift };
   for (const frac of [null, 0.45, 0.7, ...(opts.cuts ?? []).map((sec) => ({ sec }))]) {
   const until = frac === null ? null : frac.sec ?? frac * (rec.t[rec.t.length - 1] - rec.t[0]);
   let n = rec.t.length;
   if (until !== null) n = rec.t.findIndex((x) => x - rec.t[0] >= until);
-  const name = path.relative(ROOT, file) + ` [${lift}]` + (until === null ? "" : ` (first ${until.toFixed(1)} s)`);
+  const name = path.relative(ROOT, file) + ` [${lift}]` + (opts.omit ? ` ${omitArg(opts.omit)}` : "")
+    + (until === null ? "" : ` (first ${until.toFixed(1)} s)`);
+  // a cut inside a long hole can leave next to nothing before it (1:6000 leaves one sample at 45%)
+  if (until !== null && n < 50) { console.log(`skip (${n} samples before the cut): ${name}`); continue; }
   const imu = Object.fromEntries(["ax", "ay", "az", "gx", "gy", "gz"].map((k) => [k, rec[k].slice(0, n)]));
   const js = analyze(rec.t.slice(0, n), magnitude(imu.ax, imu.ay, imu.az), S, imu);
   const pyArgs = [path.join(ROOT, "analysis", "reps.py"), file, "--json", `--lift=${lift}`];
   if (until !== null) pyArgs.push(`--until=${until}`);
+  if (opts.omit) pyArgs.push(omitArg(opts.omit));
   const pyOut = execFileSync(PYTHON, pyArgs, { cwd: path.join(ROOT, "analysis"), encoding: "utf8", maxBuffer: 1 << 26 });
   let py;
   try { py = JSON.parse(pyOut); } catch { py = { error: `Python's JSON doesn't parse (a NaN?): ${pyOut.slice(0, 120)}` }; }
@@ -172,6 +211,8 @@ for (const [file, forced, opts] of files) {
     problems.push(`known answer: the set closed here has ${opts.closed[until]} reps, JS ${closedSetReps(js.reps, js.lift).length}`);
   }
   else if (js.lift !== py.lift) problems.push(`profile JS ${js.lift} vs Python ${py.lift}`);
+  else if (js.hole !== py.hole) problems.push(`hole JS ${js.hole} vs Python ${py.hole}`);
+  else if (until === null && opts.hole !== undefined && js.hole !== opts.hole) problems.push(`known answer: hole ${opts.hole}, got ${js.hole}`);
   else if (!js.mount !== !py.mount || (js.mount && (js.mount.kind !== py.mount.kind ||
       Math.abs(js.mount.rot - py.mount.rot) > 1e-6 || Math.abs(js.mount.side - py.mount.side) > 1e-6))) {
     problems.push(`mount JS ${JSON.stringify(js.mount)} vs Python ${JSON.stringify(py.mount)}`);
@@ -298,11 +339,15 @@ for (const g of DEADLIFT_GUARDS) {
 for (const [rel, tol, rom] of [[SET1102_1, [0.08, 0.08, 0.13], [0.03, 0.03, 0.06]], [SET1102_2, 0.08, 0.03]]) {
   sessions.push([rel, ["deadlift"], [3], [TRUTH1102[rel].mcv], { tol, mean: 0.05, rom, roms: [TRUTH1102[rel].rom] }]);
 }
+// the holed recordings as a session too: sets.py's loss_doubt and sets.js's lossDoubt must agree, and say
+// it: the loss can't cue a stop (D47)
+for (const [rel, lift, opt] of HOLED) sessions.push([rel, [lift], null, null, { omit: opt.omit, doubt: opt.doubt }]);
 for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : sessions) {
   const file = path.resolve(ROOT, rel);
   if (!existsSync(file)) { console.log(`skip (not found): ${rel}`); continue; }
   const buf = readFileSync(file);
-  const rec = await parseRecording(file, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  const rec0 = await parseRecording(file, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  const rec = opt?.omit ? holed(rec0, opt.omit) : rec0;
   const drops = [];
   const tracker = new SessionTracker({ liftFor: (k) => lifts[Math.min(k, lifts.length - 1)], onDrop: (d) => drops.push(d) });
   for (let i = 0; i < rec.t.length; i++) {
@@ -310,7 +355,8 @@ for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : se
   }
   tracker.finish();
   const js = tracker.sets;
-  const py = JSON.parse(execFileSync(PYTHON, [path.join(ROOT, "analysis", "sets.py"), file, "--json", `--lifts=${lifts}`],
+  const py = JSON.parse(execFileSync(PYTHON, [path.join(ROOT, "analysis", "sets.py"), file, "--json", `--lifts=${lifts}`,
+    ...(opt?.omit ? [omitArg(opt.omit)] : [])],
     { cwd: path.join(ROOT, "analysis"), encoding: "utf8", maxBuffer: 1 << 26 }));
   const problems = [];
   if (js.length !== py.length) problems.push(`set count JS ${js.length} vs Python ${py.length}`);
@@ -326,6 +372,7 @@ for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : se
       if (Math.abs(r.mcv - p.reps[j].mcv) > MCV_TOL) problems.push(`set ${k + 1} rep ${j + 1} MCV ${r.mcv.toFixed(4)} vs ${p.reps[j].mcv.toFixed(4)}`);
     });
     if (JSON.stringify(s.rpeEst) !== JSON.stringify(p.rpe_est)) problems.push(`set ${k + 1} RPE JS ${s.rpeEst} vs Python ${p.rpe_est}`);
+    if (s.lossDoubt !== p.loss_doubt) problems.push(`set ${k + 1} loss doubt JS "${s.lossDoubt}" vs Python "${p.loss_doubt}"`);
   });
   // what isn't a set still hands its raw samples to the app (P2): each drop non-empty, in time
   // order, and clear of every set's reps
@@ -339,6 +386,9 @@ for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : se
   // the one segment with no reps is the unrack, step and rerack after set 2
   if (rel.endsWith("fake_session_squat.csv") && lifts[0] === "squat" && drops.length !== 1) {
     problems.push(`known answer: 1 no-rep rack walk dropped with its samples, got ${drops.length}`);
+  }
+  if (opt?.doubt !== undefined && (js.length !== 1 || js[0].lossDoubt !== opt.doubt)) {
+    problems.push(`known answer: one set, loss doubt "${opt.doubt}", got ${js.length} sets [${js.map((s) => `"${s.lossDoubt}"`)}]`);
   }
   if (expect && JSON.stringify(js.map((s) => s.reps.length)) !== JSON.stringify(expect)) {
     problems.push(`known answer: reps per set ${JSON.stringify(expect)}, got ${JSON.stringify(js.map((s) => s.reps.length))}`);
@@ -363,8 +413,9 @@ for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : se
     if (Math.abs(got / want - 1) > opt.mean) problems.push(`known answer: set ${k + 1} mean MCV ${got.toFixed(3)} vs true ${want.toFixed(3)}`);
   });
   const truthNote = truth ? `, MCV vs truth worst ${(worstTruth * 100).toFixed(1)}%` : "";
-  if (problems.length) { failures++; console.log(`FAIL session ${rel}\n  ${problems.join("\n  ")}`); }
-  else console.log(`PASS session ${rel} [${lifts}]: ${js.length} sets (${js.map((s) => s.lift).join(", ")}), rests ${js.slice(1).map((s) => formatTime(s.restBefore)).join(" ")}${truthNote}, ${drops.length} dropped (samples kept)`);
+  const sname = `${rel}${opt?.omit ? ` ${omitArg(opt.omit)}` : ""}`;
+  if (problems.length) { failures++; console.log(`FAIL session ${sname}\n  ${problems.join("\n  ")}`); }
+  else console.log(`PASS session ${sname} [${lifts}]: ${js.length} sets (${js.map((s) => s.lift).join(", ")}), rests ${js.slice(1).map((s) => formatTime(s.restBefore)).join(" ")}${truthNote}, ${drops.length} dropped (samples kept)`);
 }
 
 // ---------- live: the 2026-10-31 gym sets as the app sees them mid-set (D40) ----------

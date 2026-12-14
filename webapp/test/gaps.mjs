@@ -71,7 +71,7 @@ const flags = (set, o) => { const g = gapsNear(set, { gaps: [], epochs: [ep(0, 0
   const alone = gapText({ ...SET, gaps: [], lossDoubt: "data gap" });
   const { g } = flags(SET, { gaps: [gap("overflow", 120, 121, 208)] });
   const both = gapText({ ...SET, gaps: g, lossDoubt: "data gap" });
-  check(alone === "gap in the data inside the reps: velocity loss uncertain, no stop cue"
+  check(alone === "gap in the data in or near the set: velocity loss uncertain, no stop cue"
     && both === "data gap 1.0 s at 0:18: reps near it unreliable, velocity loss uncertain, no stop cue", `doubt: "${alone}" / "${both}"`);
 }
 { // the phone (no decoder state) and an empty set give nothing

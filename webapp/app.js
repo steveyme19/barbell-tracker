@@ -105,7 +105,7 @@ function runLive() {
 
 function liveAnalysis() {
   if (!tracker?.inSegment) { live = null; return; }
-  const { samples, tAbs } = tracker.segmentSamples();
+  const { samples, tAbs, before } = tracker.segmentSamples();
   if (samples.length < 10) return;
   const named = seg?.lift ?? lift;
   const res = analyze(samples.map((s) => s.t),
@@ -113,7 +113,7 @@ function liveAnalysis() {
     { ...SETTINGS, LIFT: named }, imuOf(samples));
   // the reps so far, the loss over the finished ones and whether it may cue a stop: sets.js, so
   // webapp/test/stopcue.mjs replays this same reading
-  const { lift: used, reps, velLoss, lossDoubt } = liveReading(res, named, tAbs);
+  const { lift: used, reps, velLoss, lossDoubt } = liveReading(res, named, tAbs, before);
   // another rep came after an edit held between reps: it was mid-set, so the edit is this set's too
   if (pendingSeg && seg && reps.length > pendingSeg.n) { seg = { ...seg, ...pendingSeg.v }; pendingSeg = null; }
   live = { res, reps, tAbs, lift: used, velLoss, lossDoubt };
@@ -566,7 +566,8 @@ async function restoreSets(rec) {
   for (const { x, k } of cards.sort((a, b) => a.index - b.index)) {    // oldest first: the list puts the newest on top
     if (k) { addKeptCard(k); continue; }
     const set = { ...x.summary, samples: x.raw.samples, tAbs: x.raw.tAbs, restored: true };
-    Object.assign(set, setSummary(x.used, x.reps, set.tAbs), { reps: x.reps, analysis: x.res, restBefore: x.summary.restBefore });
+    // a doubt stays (D47): a hole in the spans that opened or closed the set lies past the samples kept
+    Object.assign(set, setSummary(x.used, x.reps, set.tAbs, x.res.hole || !!x.summary.lossDoubt), { reps: x.reps, analysis: x.res, restBefore: x.summary.restBefore });
     session.sets.push(set);
     addSetCard(set);
   }
@@ -899,7 +900,7 @@ function fillSetCard(set) {
   c.querySelector(".set-stats").innerHTML = [
     [set.nReps, "reps"], [set.bestMcv.toFixed(2), "best MCV"],
     [`${Math.round(set.velLoss * 100)}%${set.lossDoubt ? "?" : ""}`, "vel. loss", stopCue(set.velLoss, set.lossDoubt, vlTarget),
-      set.lossDoubt ? "uncertain: a gap in the data inside this set's reps (no stop cue, not in the profile)" : ""],
+      set.lossDoubt ? "uncertain: a gap in the data in or near this set (no stop cue, not in the profile)" : ""],
     [formatRpe(set.rpeEst), "RPE est."],
   ].map(([v, l, over, why]) => `<div><span${over ? ' class="over" title="over your velocity-loss target"'
     : why ? ` title="${why}"` : ""}>${v}</span><label>${l}</label></div>`).join("");
@@ -948,7 +949,7 @@ async function changeSetExercise(set, name) {
   if (!reps.length) { showError("No reps with that lift setting; kept the old one."); fillSetCard(set); return; }
   const oldFile = set.file;
   const oldS = set.startT, oldE = set.endT;
-  Object.assign(set, setSummary(used, reps, set.tAbs), { reps, analysis: res, exercise: name });
+  Object.assign(set, setSummary(used, reps, set.tAbs, res.hole || !!set.lossDoubt), { reps, analysis: res, exercise: name });   // a doubt stays (D47)
   if (set.wallStart != null) { set.wallStart += (set.startT - oldS) * 1000; set.wallEnd += (set.endT - oldE) * 1000; }
   set.file = setFileName(set);
   // the rests next to it, in wall time: a resumed session's parts each run on their own clock
@@ -1036,7 +1037,7 @@ function render() {
   let shown = null;                                    // the set whose numbers are shown
 
   if (running && liveReps.length) {
-    const s = { ...setSummary(live.lift, liveReps, live.tAbs), index: sets.length, exercise: seg?.exercise ?? exercise };
+    const s = { ...setSummary(live.lift, liveReps, live.tAbs, !!live.lossDoubt), index: sets.length, exercise: seg?.exercise ?? exercise };
     if (tracker.quietFor >= REST_AFTER && now - s.endT >= REST_AFTER) {
       state = "rest"; restFrom = s.endT;               // provisional: more reps soon = same set
     } else {

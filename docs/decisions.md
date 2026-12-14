@@ -1331,32 +1331,103 @@ impact, lost its turnaround anchors (D40), and a straight-line fix over 26 s inv
 3.5 s and stretched rep 3. The decoder's gap list knew of the hole, but the card ignored holes
 under 0.1 s and the live cue never looked at it.
 
+**The second review (12-14) beat the first rule twice** on the 11-02 deadlift (intact 39.5%, the
+filmed rep 3 0.142 m/s). The first rule flagged the reps of a window with a hole inside it, and the
+set's loss was uncertain only if a surviving rep carried that flag.
+- **A hole where the bar leaves a still hid in the still's padded edge.** A still run is widened by
+  half a still window on each side, so the window started after the hole.
+  - Rows 9499-9698 took rep 3 from 0.146 to 0.096 m/s: 60%, a stop cue at 50%.
+  - Rows 6335-6364 put the best MCV 16% low, and it went into the profile unflagged.
+- **A hole that erased a rep took the only flag with it.**
+  - Rows 8804-8953 lost rep 2 and moved rep 3: 45%, a cue at 40%.
+  - Rows 9490-9569 shrank rep 3 until the rack cut dropped it: 15.6%, no "?".
+- **A long hole at the set's end read as quiet.** The segment's time cut fell inside it, so the
+  analysis never saw it: rows 10531-11130 left rep 3 unfinished, 2 reps and 15.6%.
+
+**The third review (12-14) beat the second rule** (a short hole deep in a still exempt, plus the
+sample on each side of the segment's cut). All of these left the loss certain:
+- **The tracker reads missing time as quiet,** so a hole the segment's analysis never sees can still
+  decide where the set begins or ends.
+  - A hole that starts 0.04 s past the cut (rows 7795-11134) closed the set after rep 1: 0%.
+  - One that took rep 1 and ended 7 s before rep 2 (rows 4090-7489) started the set at rep 2: best
+    0.203 m/s into the profile, 27.8%.
+  - In the app, a dropout that itself closes the set closes it before the sample after the hole is
+    buffered, so the JS port saw no hole where Python did. On the 360 lb squat (40 s gone after rep
+    2) that was a red 41% with no "?" (26.2% intact), and on the 10-23 deadlift a P1 mismatch.
+- **A short hole in a still can make the still it is exempted by.** On the 11-02 1106 deadlift, 8
+  rows (12655-12662) took out the samples that kept a borderline stretch from reading still. The
+  still that appeared anchored rep 3 (0.215 to 0.226 m/s): 7.5% instead of 11.9%.
+- **The tests stayed green** with the short-hole exemption gone or the segment-start check off.
+
 **The rule.**
 - **A hole is samples further apart than 1.5x the usual spacing** (`HOLE_DT`).
   - Every real recording at the pod's or the phone's rate keeps within 1.06x (84 checked, 12-14),
     and one missing sample is 2x.
   - Bar and stack lifts at a real sensor rate only, like the walk: a browser's 60 Hz jitters to 3x.
   - It comes from the timestamps, so CSV replays and every source see it, not just the pod's decoder.
-- **A window with a hole inside it flags all its reps "data gap"** (reps.py, then reps.js).
-  - Only a label: no rep's numbers change (all 84 real recordings give the same reps as before).
-  - A hole inside a still costs nothing, because v is 0 there.
-- **Any rep flagged "data gap" makes the set's loss uncertain** (`loss_doubt` in sets.py,
-  `lossDoubt` in sets.js). It is the whole set, not just the best or last rep, because a hole can
-  add or remove reps as well as move them. Then:
+- **Every hole among the samples that decided a set counts.** There is no exemption: the pod leaves
+  a hole only after an outage longer than its 38 s ring (or a reset), and the one exemption tried
+  was the one the third review beat.
+  - In the analyzed samples: `analyze()`'s `hole` (reps.py, then reps.js).
+  - In the spans that opened and closed the set (`outer_hole` and `outer_spans` in sets.py,
+    `outerHole` and `SessionTracker.outerSpans` in sets.js): from SET_GAP (15 s) before its first
+    active block to SET_GAP past its last, the quiet that closed it, each with the sample just past.
+    The tracker keeps the times (not the samples) that far back, and at the close it counts the
+    sample arriving now, the one that ended a dropout.
+  - The live reading checks the analyzed samples and the lead span (`segmentSamples()` gives `before`).
+  - A restored or renamed set keeps its stored doubt: the samples beyond its segment aren't kept,
+    so no re-analysis can see a hole there again.
+- **A counted hole makes the set's loss uncertain** (`loss_doubt` in sets.py, `lossDoubt` in
+  sets.js). The analysis and the spans decide this, not the reps, because a rep the hole erased, or
+  that the rack cut dropped, carries no flag. Then:
   - no stop cue, live or on the card (no red figure);
   - the loss is shown with a "?" and the card says why;
   - the set stays out of the load-velocity profile;
   - the set and all its samples are kept as before.
+- **The reps in or within a still window of a window with a hole are flagged "data gap".** It is only
+  a label: no rep's numbers change, and all 84 real recordings give the same reps as before.
 - **One shared reading.** app.js calls `liveReading()` and `stopCue()` in sets.js for the live cue,
   the big card's alert and the set card's figure, so `webapp/test/stopcue.mjs` replays the code the
   app runs.
-  - On the five filmed sets with no hole, the cue fires exactly where it did before, at 20, 30 and
-    50% and three replay phases. A rule that never cued would fail there.
-  - The 360 lb squat still cues at 20% (rep 2 is at 20.6%).
-  - The holed replays (8, 4 and 18 rows) add no cue the intact set doesn't give.
-  - Taking out either half of the rule (the flag, or the doubt) fails 18 checks.
+
+**Tests** (`webapp/test/stopcue.mjs`, 66 checks, about 90 s):
+- **Cue unchanged without a hole.** On the five filmed sets with no hole, the cue fires exactly where
+  it did before, at 20, 30 and 50% and three replay phases. A rule that never cued would fail there.
+  - The 360 lb squat still cues at 20%: rep 2 is at 20.6%.
+- **Every review case** is uncertain, with no live cue the intact replay doesn't give: the 360 lb
+  squat, both 11-02 deadlifts and the 10-23 deadlift. The 40 s dropouts are replayed by shifting
+  every later timestamp.
+- **The sweep states the rule itself, whatever decides it.** Holes of 1 to 3400 rows slide across
+  both sets (every 47 rows, every 141 for the long ones), and 40 s dropouts every 141 rows.
+  - On the card: a set whose loss isn't uncertain reads the intact set's reps, its best MCV within
+    0.01 m/s and its loss within 2 points.
+  - Squat: 753 holes, 696 uncertain, 57 left no set (their samples handed on). Deadlift: 1425,
+    1411 and 14.
+  - Live, 16 holes a set: no target the intact replay doesn't cue, and none sooner.
+- **Mutants.** Each fails stopcue.mjs and parity's known answers (checked in copies):
+  - the doubt from rep flags only: 15 checks, 9 known answers;
+  - the analysis's hole from its windows only (the first rule): 5 and 4;
+  - no outer spans: 8 and 4;
+  - the cut's own neighbours only, no lead span: 2 checks (the 4090-7489 hole and the sweep) and
+    that hole's known answer;
+  - the JS close without the sample arriving now: 6 checks, and JS against Python on 2;
+  - the short-hole exemption back: 3 and 3;
+  - the live reading without its lead span: 2 checks (no live cue on the two lead-span holes).
+- **Parity.** `parity.mjs` compares the analysis's hole, each rep's flags and each set's loss doubt on
+  13 holed inputs (`--omit` in reps.py and sets.py), with the known answer: hole, and one set whose
+  loss is uncertain.
+
+**What it costs.** Any hole near a set costs its cue (a missed cue, by D46.2): 4 samples in the
+squat's leading still lose its 20% cue. Real recordings have none so far, and the pod's ring covers
+any outage shorter than 38 s.
 
 **Not done here.**
+- **A set closed by the session's end, not by quiet** (third review, there before D47). End during a
+  link outage, or within about 3 s of the last rep, closes the set on a half rep with the loss
+  certain. The 10-31 squat cut at row 4283 reads 43.2% (26.2% intact, red at 30 and 40%), and the
+  10-31 1408 squat's best 0.985 (0.948) goes into the profile. The card does say "link lost". There
+  is no hole for this rule to see: the samples just stop. The live cue isn't affected (21.9%, the
+  20% it gives intact). Next to fix.
 - **The estimator itself.** A hole could force the window onto turnaround anchors instead (it
   can't be trusted to the straight line), but that changes results. Left until real recordings
   with holes exist to judge it.
