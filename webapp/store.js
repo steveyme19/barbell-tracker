@@ -107,26 +107,49 @@ export async function deleteSession(id) {
 
 /** Store imported sessions ([{ record, rows }] from export.js) by export.js's planImport: new ones
  * whole, and a session already here gets only what it's missing (set summaries, raw rows); nothing
- * stored is overwritten. One transaction. Returns planImport's { add, repair, skipped, conflicts }. */
-export async function importSessions(list, planImport) {
+ * stored is overwritten (importWrites: rows go in with add). The reads, the plan and the writes are
+ * one transaction, so no write can land between what the plan read and what it writes (review 12-14,
+ * import F5), and it all goes in or none of it. Returns planImport's plan; rejects with an Error. */
+export async function importSessions(list, planImport, importWrites) {
   const db = await open();
-  const stored = new Map();
-  for (const { record } of list) {
-    const data = await getSessionData(record.id);
-    if (data) stored.set(record.id, data);
-  }
-  const plan = planImport(list, (id) => stored.get(id) ?? null, COLS);
-  await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const tx = db.transaction(["sessions", "sets"], "readwrite");
-    for (const { record, rows } of [...plan.add, ...plan.repair]) {
-      tx.objectStore("sessions").put(record);
-      for (const r of rows) tx.objectStore("sets").add(r);    // add, not put: never over a stored row
+    let plan = null, failed = false;
+    const fail = (err) => {
+      if (failed) return;
+      failed = true;
+      try { tx.abort(); } catch { /* already over */ }
+      reject(err instanceof Error ? err : new Error(err?.message ?? "the import's write to the app's store failed"));
+    };
+    tx.oncomplete = () => { if (!failed) resolve(plan); };
+    // a request's error (a key that's taken: ConstraintError) reaches here before tx.error is set
+    tx.onerror = (e) => fail(tx.error ?? e?.target?.error);
+    tx.onabort = (e) => fail(tx.error ?? e?.target?.error);
+    const stored = new Map();
+    let pending = 0;
+    const write = () => {
+      try {
+        plan = planImport(list, (id) => stored.get(id) ?? null, COLS);
+        for (const w of importWrites(plan)) tx.objectStore(w.store)[w.op](w.value);
+      } catch (err) {
+        fail(err);
+      }
+    };
+    const ids = [...new Set(list.map(({ record }) => record.id))];
+    if (!ids.length) { write(); return; }
+    for (const id of ids) {
+      const got = {};
+      const done = () => {
+        if (got.record && got.rows) stored.set(id, { record: got.record, rows: got.rows });
+        if (--pending === 0) write();
+      };
+      pending += 2;
+      const a = tx.objectStore("sessions").get(id);
+      a.onsuccess = () => { got.record = a.result ?? null; done(); };
+      const b = tx.objectStore("sets").getAll(sessionRange(id));
+      b.onsuccess = () => { got.rows = b.result ?? []; done(); };
     }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
   });
-  return plan;
 }
 
 /** The set indices this session has raw rows for (resume.js: an index is never reused). */

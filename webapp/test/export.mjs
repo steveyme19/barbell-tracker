@@ -11,11 +11,11 @@
 // Set PYTHON to the venv's python (an absolute path) if `python` isn't it.
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { toExport, fromExport, planImport } from "../export.js";
+import { toExport, fromExport, planImport, importWrites } from "../export.js";
 import { toCSV } from "../fileio.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -58,7 +58,8 @@ const sessions = [
   { record: rec("session-2026-10-26-0200", 1), rows: [row("session-2026-10-26-0200", 0, 7)] },
 ];
 const text = JSON.stringify(toExport(sessions, COLS));
-const back = fromExport(JSON.parse(text), COLS);
+const read = fromExport(JSON.parse(text), COLS);
+const back = read.sessions;
 const bytes = (a) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
 let same = back.length === sessions.length;
 for (let s = 0; s < sessions.length && same; s++) {
@@ -70,18 +71,30 @@ for (let s = 0; s < sessions.length && same; s++) {
   }
 }
 const decimal = JSON.stringify(sessions.map((s) => s.rows.map((r) => COLS.map((c) => Array.from(r[c]))))).length;
-check(same && Object.is(back[0].rows[0].ax[0], -0),
+check(same && !read.refused.length && Object.is(back[0].rows[0].ax[0], -0),
   `round trip: 2 sessions, 3 sets, every column bit for bit (-0 kept); ${(text.length / 1e3).toFixed(0)} kB against ${(decimal / 1e3).toFixed(0)} kB as decimal JSON`);
 
+// a file this app can't read at all is refused whole, with why
 const refuse = (mutate, want) => {
   const o = JSON.parse(text);
   mutate(o);
   try { fromExport(o, COLS); return false; } catch (e) { return want.test(e.message); }
 };
-check(refuse((o) => { o.format = "x"; }, /Not a Bar Tracker/) && refuse((o) => { o.version = 2; }, /version 2/) &&
-  refuse((o) => { delete o.sessions[0].sets[1].cols.gz; }, /no gz column/) &&
-  refuse((o) => { o.sessions[1].sets[0].n = 8; }, /has 7 samples, not 8/) && refuse((o) => { delete o.sessions[0].record.id; }, /no id/),
-  "malformed exports refused: another format, version 2, a missing column, a short column, a session with no id");
+check(refuse((o) => { o.format = "x"; }, /Not a Bar Tracker/) && refuse((o) => { o.version = 2; }, /version 2/)
+  && refuse((o) => { delete o.sessions; }, /The export has no session list/),
+  "an unreadable file refused whole: another format, version 2, no session list (that message, not a TypeError)");
+// one malformed session is left out alone, with why, and the rest still come in (review 12-14, import F2)
+const leaveOut = (mutate, want, what) => {
+  const o = JSON.parse(text);
+  mutate(o);
+  let r = null;
+  try { r = fromExport(o, COLS); } catch (e) { check(false, `${what}: threw for the whole file (${e.message})`); return; }
+  check(r.refused.length === 1 && want.test(r.refused[0].why) && r.sessions.length === o.sessions.length - 1,
+    `${what}: that session left out (${JSON.stringify(r.refused[0])}), the other ${r.sessions.length} read`);
+};
+leaveOut((o) => { delete o.sessions[0].sets[1].cols.gz; }, /no gz column/, "a missing column");
+leaveOut((o) => { o.sessions[1].sets[0].n = 8; }, /has 7 samples, not 8/, "a short column");
+leaveOut((o) => { delete o.sessions[0].record.id; }, /no id/, "a session with no id");
 
 // Python reads the same file
 const dir = mkdtempSync(join(tmpdir(), "bt-export-"));
@@ -141,31 +154,28 @@ if (py.status !== 0) {
   check(written && JSON.stringify(written.parts) === JSON.stringify(want.parts) && JSON.stringify(written.sets) === JSON.stringify(want.sets) && !oldWritten,
     `sessions.py --csv writes session-2026-10-26-0100-calibration.json next to the CSVs (none for the old record)${cli.status === 0 ? "" : `: ${cli.stderr.slice(-300)}`}`);
 }
-// ---- import integrity (Codex's review 12-14, finding 11) ----
-{ // what the export can't decide between is refused: a session twice, a set index twice
-  const exp = JSON.parse(text);
-  const refuse = (mut, what) => {
-    const o = JSON.parse(JSON.stringify(exp));
-    mut(o);
-    let msg = "";
-    try { fromExport(o, COLS); } catch (err) { msg = err.message; }
-    check(msg !== "", `${what}: refused ("${msg}")`);
-  };
-  refuse((o) => o.sessions.push(o.sessions[0]), "a session listed twice");
-  refuse((o) => o.sessions[0].record.sets.push({ ...o.sessions[0].record.sets[0] }), "a set summary listed twice");
-  refuse((o) => o.sessions[0].sets.push(o.sessions[0].sets[0]), "a set's raw samples listed twice");
-  refuse((o) => { delete o.sessions; }, "no session list");
+// ---- import integrity (Codex's review 12-14, finding 11; the review of D48, 12-14) ----
+const ID = "session-2026-10-26-0100";
+{ // what the export can't decide between leaves that session out, never the whole file (import F2)
+  leaveOut((o) => o.sessions[0].record.sets.push({ ...o.sessions[0].record.sets[0] }), /lists set 0 twice/, "a set summary listed twice");
+  leaveOut((o) => o.sessions[0].sets.push(o.sessions[0].sets[0]), /raw samples for set 0 twice/, "a set's raw samples listed twice");
+  leaveOut((o) => { o.sessions[1].record.sets[0].index = 0.5; }, /isn't a whole number: 0.5/, "a set index that isn't a whole number");
+  leaveOut((o) => { delete o.sessions[1].sets[0].index; }, /isn't a whole number/, "a raw entry with no index");
+  const o = JSON.parse(text);
+  o.sessions.push(o.sessions[0]);
+  const r = fromExport(o, COLS);
+  check(r.sessions.length === 2 && r.refused.length === 1 && /listed twice in the file/.test(r.refused[0].why),
+    `a session listed twice in the file: the first copy read, the second left out (${r.refused[0]?.why})`);
 }
 { // Codex's case: an incomplete copy (summaries, no raw rows) imported first no longer blocks the full backup
-  const id = "session-2026-10-26-0100";
   const full = back[0];
-  const partial = fromExport(JSON.parse(JSON.stringify(toExport([{ record: full.record, rows: [] }], COLS))), COLS)[0];
+  const partial = fromExport(JSON.parse(JSON.stringify(toExport([{ record: full.record, rows: [] }], COLS))), COLS).sessions[0];
   check(partial.rows.length === 0 && partial.record.sets.length === 2, "an incomplete session (2 summaries, no raw rows) is still read: its record is worth having");
-  const plan = planImport([full], (x) => (x === id ? partial : null), COLS);
+  const plan = planImport([full], (x) => (x === ID ? partial : null), COLS);
   check(plan.add.length === 0 && plan.skipped.length === 0 && plan.repair.length === 1 && plan.repair[0].rows.length === 2
-    && plan.repair[0].record.sets.length === 2 && plan.conflicts.length === 0,
+    && plan.repair[0].record.sets.length === 2 && plan.conflicts.length === 0 && plan.takenOut.length === 0,
     `the full backup after it: repaired with ${plan.repair[0]?.rows.length} raw rows, not skipped`);
-  const again = planImport([full], (x) => (x === id ? full : null), COLS);
+  const again = planImport([full], (x) => (x === ID ? full : null), COLS);
   check(again.skipped.length === 1 && !again.repair.length && !again.add.length, "the same backup again: skipped, nothing to add");
   const fresh = planImport([full], () => null, COLS);
   check(fresh.add.length === 1 && fresh.add[0].rows.length === 2, "a session not here: added whole");
@@ -184,8 +194,125 @@ if (py.status !== 0) {
   const full = back[0];
   const other = { ...full.rows[1], t: Float64Array.from(full.rows[1].t, (x) => x + 1) };
   const plan = planImport([full], () => ({ record: full.record, rows: [full.rows[0], other] }), COLS);
-  check(plan.conflicts.length === 1 && plan.conflicts[0].index === 1 && plan.skipped.length === 1 && !plan.repair.length,
+  check(plan.conflicts.length === 1 && plan.conflicts[0].index === 1 && plan.conflicts[0].what === "samples"
+    && plan.skipped.length === 1 && !plan.repair.length,
     `a differing row under one index: reported (${JSON.stringify(plan.conflicts)}), the stored one kept`);
+}
+// three sets for the next cases: summaries and rows 0, 1, 2
+const three = (() => {
+  const r = rec(ID, 3);
+  return { record: { ...r, nextIndex: 3 }, rows: [0, 1, 2].map((i) => row(ID, i, 40 + i)) };
+})();
+const only = (idxs, extra = {}) => ({ record: { ...three.record, sets: three.record.sets.filter((s) => idxs.includes(s.index)), ...extra },
+  rows: three.rows.filter((r) => idxs.includes(r.index)) });
+{ // import F3: a set taken out here ("Not a set": summary and raw row gone, the mark stays 3) doesn't come back
+  const plan = planImport([three], () => only([0, 2]), COLS);
+  check(JSON.stringify(plan.takenOut) === JSON.stringify([{ id: ID, index: 1 }]) && plan.skipped.length === 1 && !plan.repair.length,
+    `set 2 taken out here, an older backup has it: not brought back, reported (${JSON.stringify(plan.takenOut)})`);
+  const grown = { record: { ...three.record, sets: [...three.record.sets, { ...three.record.sets[2], index: 3, file: "bar-squat-x-set04.csv" }],
+    nextIndex: 4 }, rows: [...three.rows, row(ID, 3, 44)] };
+  const p2 = planImport([grown], () => only([0, 2]), COLS);
+  check(p2.takenOut.length === 1 && p2.repair.length === 1 && p2.repair[0].rows.map((r) => r.index).join() === "3"
+    && p2.repair[0].record.sets.map((s) => s.index).join() === "0,2,3" && p2.repair[0].record.nextIndex === 4,
+    "a set past the mark (set 4) still fills in, set 2 still doesn't");
+  // a record from before D48 (no mark): its highest index + 1 stands in for it
+  const old = only([0, 2], { nextIndex: undefined });
+  delete old.record.nextIndex;
+  const p3 = planImport([grown], () => old, COLS);
+  check(p3.takenOut.map((t) => t.index).join() === "1" && p3.repair[0]?.rows.map((r) => r.index).join() === "3",
+    "no mark (a record from before D48): set 2 under the highest index stays out, set 4 above it fills in");
+  // the record the app writes after "Not a set" on the LAST set (review 12-14, I2): sets 0 and 1, mark 3. Only the
+  // stored mark tells set 3 was taken out (the highest index + 1 would be 2)
+  const lastOut = planImport([three], () => only([0, 1]), COLS);
+  check(JSON.stringify(lastOut.takenOut) === JSON.stringify([{ id: ID, index: 2 }]) && lastOut.skipped.length === 1 && !lastOut.repair.length,
+    `the last set (3) taken out here, mark 3: not brought back (${JSON.stringify(lastOut.takenOut)}), nothing repaired (${lastOut.repair.length})`);
+}
+{ // import F4: the merge keeps this device's calibration per part and fills in the parts it lacks
+  const CAL1 = { source: "pod", serial: 1, calibration: { what: "here" } };
+  const here = only([0], { parts: 1, calibration: { 1: CAL1 }, nextIndex: 1 });
+  const incoming = { record: { ...three.record, parts: 2, calibration: { 1: { source: "pod", serial: 1, calibration: { what: "there" } },
+    2: { source: "phone", calibration: null } }, sets: three.record.sets.map((s, k) => ({ ...s, part: k ? 2 : 1 })) }, rows: three.rows };
+  const r = planImport([incoming], () => here, COLS).repair[0];
+  check(r && r.record.parts === 2 && r.record.calibration[1].calibration.what === "here" && r.record.calibration[2]?.source === "phone",
+    `parts and calibration: parts ${r?.record.parts}, part 1 this device's, part 2 the import's (${JSON.stringify(r?.record.calibration)})`);
+  const same = planImport([{ record: { ...here.record }, rows: here.rows }], () => here, COLS);
+  check(same.skipped.length === 1, "nothing to fill in (the same parts and calibration): skipped");
+  // review 12-14, I4: the same sets, rows and parts on both sides, only part 2's calibration missing here: a repair
+  const parted = (parts, calibration) => ({ record: { ...three.record, parts, calibration,
+    sets: three.record.sets.map((s, k) => ({ ...s, part: k ? 2 : 1 })) }, rows: three.rows });
+  const CAL2 = { source: "pod", serial: 2, calibration: { what: "part 2" } };
+  const calOnly = planImport([parted(2, { 1: CAL1, 2: CAL2 })], () => parted(2, { 1: CAL1 }), COLS);
+  const rc = calOnly.repair[0];
+  check(calOnly.repair.length === 1 && rc.rows.length === 0 && Object.keys(rc.record.calibration).join() === "1,2"
+    && rc.record.calibration[2].serial === 2 && rc.record.parts === 2,
+    `only part 2's calibration missing here: repaired (parts ${rc?.record.parts}, calibration for parts ${Object.keys(rc?.record.calibration ?? {})}), no raw row written`);
+}
+{ // import F7: a summary here with no raw row, and the import's raw row under that index is another file's
+  const here = { record: three.record, rows: three.rows.filter((r) => r.index !== 1) };
+  const other = { record: { ...three.record, sets: three.record.sets.map((s) => (s.index === 1 ? { ...s, file: "bar-bench-x-set02.csv" } : s)) },
+    rows: three.rows };
+  const plan = planImport([other], () => here, COLS);
+  check(plan.conflicts.length === 1 && plan.conflicts[0].what === "summary" && plan.conflicts[0].index === 1 && !plan.repair.length,
+    `the import's row 2 belongs to another file than the summary here: left out, reported (${JSON.stringify(plan.conflicts)})`);
+  const fits = planImport([three], () => here, COLS);
+  check(fits.repair[0]?.rows.map((r) => r.index).join() === "1" && !fits.conflicts.length, "the same file: its raw row fills in");
+}
+{ // review 12-14, I1: a raw row here with no summary, and the import's row under that index differs. The clash is
+  // reported and the import's summary stays out too: added, it would describe the samples here, not its own
+  const here = { record: { ...three.record, sets: three.record.sets.filter((s) => s.index !== 1) },
+    rows: three.rows.map((r) => (r.index === 1 ? { ...r, t: Float64Array.from(r.t, (x) => x + 1) } : r)) };
+  const plan = planImport([three], () => here, COLS);
+  check(JSON.stringify(plan.conflicts) === JSON.stringify([{ id: ID, index: 1, what: "samples" }]) && plan.skipped.length === 1 && !plan.repair.length,
+    `row 2 here (no summary) differs from the import's: reported, its summary not added (repairs: ${JSON.stringify(plan.repair.map((r) => r.record.sets.map((s) => s.index)))})`);
+  const four = { record: { ...three.record, sets: [...three.record.sets, { ...three.record.sets[2], index: 3, file: "bar-squat-x-set04.csv" }],
+    nextIndex: 4 }, rows: [...three.rows, row(ID, 3, 44)] };
+  const p2 = planImport([four], () => here, COLS);
+  const r2 = p2.repair[0];
+  check(p2.conflicts.length === 1 && r2?.record.sets.map((s) => s.index).join() === "0,2,3" && r2.rows.map((r) => r.index).join() === "3",
+    `with a set 4 to fill in too: set 4 comes in, set 2's summary still doesn't (sets ${r2?.record.sets.map((s) => s.index)})`);
+}
+{ // review 12-14, R1 / import F1: a placeholder here (raw samples whose summary was never saved, or was lost
+  // to a stale save) is filled in by the import's real summary of the same samples, and only of the same samples
+  const hole = { index: 1, exercise: "", orphan: true, lift: null, nReps: null, file: null };
+  const here = { record: { ...three.record, sets: [three.record.sets[0], hole, three.record.sets[2]] }, rows: three.rows };
+  const plan = planImport([three], () => here, COLS);
+  const set1 = plan.repair[0]?.record.sets.find((s) => s.index === 1);
+  check(plan.repair.length === 1 && !plan.repair[0].rows.length && set1 && !set1.orphan && set1.file === three.record.sets[1].file,
+    `the placeholder for set 2 replaced by the import's summary (${set1?.file}), no raw row written`);
+  const diff = { ...three, rows: three.rows.map((r) => (r.index === 1 ? { ...r, t: Float64Array.from(r.t, (x) => x + 1) } : r)) };
+  const p2 = planImport([diff], () => here, COLS);
+  check(p2.conflicts.length === 1 && !p2.repair.length, "other samples under that index: the placeholder stays, the clash is reported");
+}
+{ // an index the stored record lists twice (an older build) keeps both listings, in their order, through a repair
+  const twice = { record: { ...three.record, nextIndex: 2, sets: [three.record.sets[0], { ...three.record.sets[1], bestMcv: 1 }, three.record.sets[1]] },
+    rows: three.rows.filter((r) => r.index < 2) };
+  const r = planImport([three], () => twice, COLS).repair[0];
+  check(r && JSON.stringify(r.record.sets.map((s) => [s.index, s.bestMcv ?? null])) === JSON.stringify([[0, null], [1, 1], [1, null], [2, null]]),
+    `a stored index listed twice: both kept in order, set 3 added (${JSON.stringify(r?.record.sets.map((s) => s.index))})`);
+}
+{ // the writes (store.js importSessions applies exactly these): records put, raw rows always added, never put
+  const plan = planImport([three, { record: rec("session-2026-10-26-0300", 1), rows: [row("session-2026-10-26-0300", 0, 5)] }],
+    (x) => (x === ID ? only([0], { nextIndex: 1 }) : null), COLS);
+  const w = importWrites(plan);
+  const ops = w.map((x) => `${x.store}:${x.op}:${x.value.id ?? x.value.index}`).join(" ");
+  check(ops === "sessions:put:session-2026-10-26-0300 sets:add:0 sessions:put:session-2026-10-26-0100 sets:add:1 sets:add:2"
+    && w.find((x) => x.op === "put" && x.value.id === ID).value.sets.length === 3,
+    `importWrites: the new session's record and row, the repaired record (3 summaries) and its 2 missing rows, rows by add (${ops})`);
+}
+{ // review 12-14, I7: sessions.py names a set's CSV after the LAST listing of its index (an older app listed one twice
+  // and the later set overwrote the raw row, D48), as its listing and the app's restore do. The app refuses such a
+  // session on import (fromExport), sessions.py reads it
+  const later = { ...three.record.sets[1], exercise: "Bench", lift: "bench", file: "bar-bench-2026-10-26-0100-set02-bench.csv" };
+  const dup = { ...three.record, nextIndex: 2, calibration: { 1: { source: "phone", calibration: null } },
+    sets: [three.record.sets[0], three.record.sets[1], later] };
+  const d = mkdtempSync(join(tmpdir(), "bt-dup-"));
+  writeFileSync(join(d, "dup.json"), JSON.stringify(toExport([{ record: dup, rows: three.rows.slice(0, 2) }], COLS)));
+  const run = spawnSync(PYTHON, [join(ROOT, "analysis", "sessions.py"), join(d, "dup.json"), `--csv=${join(d, "csv")}`], { encoding: "utf8" });
+  const names = run.status === 0 ? readdirSync(join(d, "csv")).filter((f) => f.endsWith(".csv")).sort().join(" ") : `failed: ${run.stderr.slice(-300)}`;
+  const calSets = run.status === 0 ? Object.keys(JSON.parse(readFileSync(join(d, "csv", `${ID}-calibration.json`), "utf8")).sets).sort().join(" ") : "";
+  rmSync(d, { recursive: true, force: true });
+  const want = `${later.file} ${three.record.sets[0].file}`;
+  check(names === want && calSets === want, `sessions.py --csv with set 2 listed twice: writes ${names} (the later listing's name), its calibration.json lists ${calSets}`);
 }
 
 console.log(ok ? "PASS" : "FAIL");

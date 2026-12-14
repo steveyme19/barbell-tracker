@@ -8,8 +8,8 @@ import { gapsNear, gapText } from "./gaps.js";
 import { parseRecording, toCSV } from "./fileio.js";
 import { askPersist, putSession, getSession, listSessions, putSetSamples, getSetSamples, getSessionData, deleteSession,
   deleteSetSamples, importSessions, setIndices, COLS } from "./store.js";
-import { planRestore, nextSetIndex } from "./resume.js";
-import { toExport, fromExport, planImport } from "./export.js";
+import { planRestore, nextSetIndex, recordSets, summaryCSV } from "./resume.js";
+import { toExport, fromExport, planImport, importWrites } from "./export.js";
 import { fitProfile } from "./lv.js";
 import { fitCalibration, applyCalibration, applyPodCalibration, podCalibrationFor, podCalibrationProblem, podHex,
   CalibrationRun, G_LOCAL } from "./calib.js";
@@ -65,6 +65,7 @@ let podPickNew = false;       // the app: the next Start picks the nearest pod i
 let ending = false;           // End is waiting for the source to stop (the pod's STOP handshake)
 let pendingSeg = null;        // a next-set edit typed between two slow reps: { n: reps then, v: the edit }
 let starting = false;         // a source is starting (the pod takes 1 to 10 s): no other session meanwhile
+let importing = false;        // an import is reading or writing: no second one, and no Start, meanwhile
 
 // ---------- incoming data ----------
 
@@ -153,7 +154,7 @@ function onSet(set) {
   set.wallEnd = session.t0Wall + set.endT * 1000;
   set.part = session.part;                               // its part's calibration (session.calibration)
   const prev = session.sets[session.sets.length - 1];
-  if (prev?.restored && set.restBefore === null) set.restBefore = (set.wallStart - prev.wallEnd) / 1000;
+  if (prev?.restored && set.restBefore === null && prev.wallEnd != null) set.restBefore = (set.wallStart - prev.wallEnd) / 1000;
   set.exercise = seg?.exercise ?? exercise;
   set.load = seg?.weight ?? weight;
   set.rpe = "";
@@ -242,6 +243,7 @@ async function startSession(from = null) {
     return;
   }
   if (running || starting || ending) return;
+  if (importing) { showError("An import is still running: start when it's done."); return; }
   starting = true;
   $("resumeBar").hidden = true;
   if (from) {
@@ -524,10 +526,9 @@ function sessionRecord(ses = session) {
     id: ses.id, stamp: ses.stamp, date: ses.date, folder: ses.folder, parts: ses.part ?? 1,
     startedAtMs: ses.startedAt.getTime(), ended: Boolean(ses.ended), autosave: ses.autosave,
     calibration: ses.calibration ?? {},
-    // the sets a restore couldn't bring back stay listed, as stored (resume.js), and the mark goes on
-    sets: [...ses.sets, ...(ses.kept ?? [])].sort((a, b) => a.index - b.index)
-      .map((s) => Object.fromEntries(SET_FIELDS.map((k) => [k, s[k] ?? null]))),
-    nextIndex: nextSetIndex({ sets: ses.sets, kept: ses.kept ?? [], mark: ses.nextIndex }),
+    // the sets a restore couldn't bring back stay listed, as stored, a placeholder for raw samples
+    // with no summary keeps its orphan marker, and the mark goes on (resume.js recordSets)
+    ...recordSets({ sets: ses.sets, kept: ses.kept ?? [], mark: ses.nextIndex }, SET_FIELDS),
   };
 }
 
@@ -680,29 +681,12 @@ function setFileName(set) {
   return `bar-${set.lift}-${session.stamp}-set${String(set.index + 1).padStart(2, "0")}${tail}.csv`;
 }
 
-// CSV field: quoted if it has a comma, quote or newline in it (exercise names are typed).
-const csvField = (x) => (/[",\n]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : String(x));
-
 async function saveSet(set, ses = session) {
   const { uri } = await saveFile(ses.folder, set.file, toCSV(set.samples));
   return uri;
 }
 
-function summaryCSV(ses = session) {
-  const head = "set,date,start,file,exercise,lift,load_lb,reps,rpe,rpe_est,rest_before_s,best_mcv,last_mcv," +
-    "vel_loss_pct,avg_rom_cm,rep_mcvs,to_failure,mount,paused_lockout,notes";
-  const rows = ses.sets.map((s, k) => {
-    // wall time when known: after a resume startT is on the new part's clock
-    const start = new Date(s.wallStart ?? ses.startedAt.getTime() + s.startT * 1000).toTimeString().slice(0, 8);
-    return [k + 1, ses.date, start, s.file, csvField(s.exercise), s.lift, csvField(s.load), s.nReps, csvField(s.rpe),
-      s.rpeEst ? (s.rpeEst[0] === 5 ? `<=${s.rpeEst[1]}` : `${s.rpeEst[0]}-${s.rpeEst[1]}`) : "",
-      s.restBefore === null ? "" : Math.round(s.restBefore),
-      s.bestMcv.toFixed(3), s.lastMcv.toFixed(3), Math.round(s.velLoss * 100), (s.avgRom * 100).toFixed(1),
-      s.reps.map((r) => r.mcv.toFixed(2)).join(" "), "", "", "", csvField(gapText(s))].join(",");
-  });
-  return [head, ...rows].join("\n") + "\n";
-}
-
+// session.csv: one row per set, kept sets too, in index order (resume.js summaryCSV, tested in node)
 async function saveSummary(ses = session) {
   return (await saveFile(ses.folder, "session.csv", summaryCSV(ses))).uri;
 }
@@ -725,8 +709,8 @@ function download(name, text, type = "text/csv") {
 }
 
 async function shareSession() {
-  if (!session?.sets.length) return;
-  if (!native) { download(`${session.folder}.csv`, summaryCSV()); return; }
+  if (!session?.sets.length && !session?.kept?.length) return;
+  if (!native) { download(`${session.folder}.csv`, summaryCSV(session)); return; }
   try {
     await shareFiles([await saveSummary()], `Workout ${session.stamp}`);
   } catch (err) {
@@ -771,7 +755,7 @@ async function exportSessions(ids) {
 }
 
 async function exportShown() {
-  if (!session?.sets.length || running || starting || ending) return;
+  if ((!session?.sets.length && !session?.kept?.length) || running || starting || ending) return;
   try {
     const done = await exportSessions([session.id]);
     if (!done.length) { showError("This session isn't stored (a replay?), so there's nothing to export."); return; }
@@ -793,20 +777,51 @@ async function exportAll() {
   }
 }
 
+// Import: what a file has that the store doesn't (export.js planImport). Not while a session runs,
+// starts or ends: a repair could be of that very session, and its next save would write it back
+// over the repair (review 12-14, R2). A past session on screen that the file holds is taken off the
+// screen first (no edit can be saved from a copy the import is changing) and shown again from the
+// store after. One import at a time.
 async function importFile(file) {
+  if (running || starting || ending) { showError("Import is off while a session is recording: end it first."); return; }
+  if (importing) { showError("An import is still running."); return; }
+  importing = true;
+  $("importInput").disabled = true;
+  let shownId = null;
   try {
+    const { sessions, refused } = fromExport(JSON.parse(await file.text()), COLS);
     // an import is history, not a live session: never offered for resume
-    const list = fromExport(JSON.parse(await file.text()), COLS).map(({ record, rows }) => ({ record: { ...record, ended: true }, rows }));
-    const { add, repair, skipped, conflicts } = await importSessions(list, planImport);
+    const list = sessions.map(({ record, rows }) => ({ record: { ...record, ended: true }, rows }));
+    if (session?.viewing && list.some(({ record }) => record.id === session.id)) {
+      shownId = session.id;
+      clearTimeout(summaryTimer);
+      if (session.autosave) saveSummary(session).catch(() => {});   // an edit's file save that was still waiting
+      session = null;
+      $("setList").innerHTML = "";
+      render();
+    }
+    const { add, repair, skipped, conflicts, takenOut } = await importSessions(list, planImport, importWrites);
     const n = (k, what) => `${k} ${what}${k === 1 ? "" : "s"}`;
+    const which = (xs) => xs.map((c) => `${c.id} set ${c.index + 1}`).join(", ");
+    const samples = conflicts.filter((c) => c.what !== "summary"), sums = conflicts.filter((c) => c.what === "summary");
     showMessage([`Imported ${n(add.length, "session")}`,
       repair.length ? `filled in ${n(repair.length, "incomplete session")} here` : "",
       skipped.length ? `${skipped.length} already here, left as they are` : "",
-      conflicts.length ? `${n(conflicts.length, "set")} differ from the copy here (kept the one here: ${conflicts
-        .map((c) => `${c.id} set ${c.index + 1}`).join(", ")})` : ""].filter(Boolean).join("; ") + ".");
-    renderHistory();
+      samples.length ? `${n(samples.length, "set")} differ from the copy here (kept the one here: ${which(samples)})` : "",
+      sums.length ? `${n(sums.length, "set")} here belong to another file than the import's samples (left out: ${which(sums)})` : "",
+      takenOut.length ? `${n(takenOut.length, "set")} taken out here not brought back (${which(takenOut)})` : "",
+      refused.length ? `left out of the file: ${refused.map((r) => `${r.id} (${r.why})`).join(", ")}` : ""]
+      .filter(Boolean).join("; ") + ".");
   } catch (err) {
-    showError(`Couldn't import ${file.name}: ${err.message}`);
+    showError(`Couldn't import ${file.name}: ${err?.message ?? String(err)}`);
+  } finally {
+    importing = false;
+    $("importInput").disabled = false;
+    renderHistory();
+    if (shownId && !session && !running && !starting && !ending) {
+      const fresh = await getSession(shownId).catch(() => null);
+      if (fresh && !session) await viewSession(fresh);
+    }
   }
 }
 
@@ -844,7 +859,10 @@ async function shareSet(set) {
 // gets its rest from the set before (wall time: a resumed session's parts run on their own clocks).
 async function dropSet(set) {
   if (!confirm(`Take Set ${set.index + 1} (${nameOf(set)}) out of this session? Its CSV file goes too.`)) return;
-  const sets = session.sets, p = sets.indexOf(set);
+  // the file writes are this session's, whatever the app shows by the time they run (a History tap
+  // meanwhile would point the global session at another one, review 12-14 F1)
+  const ses = session;
+  const sets = ses.sets, p = sets.indexOf(set);
   if (p < 0) return;
   sets.splice(p, 1);
   const k = tracker?.sets?.indexOf(set) ?? -1;
@@ -857,12 +875,12 @@ async function dropSet(set) {
   }
   for (const s of sets) fillSetCard(s);                 // the next rest, and the profiles lost a point
   render();
-  persistSession();
-  deleteSetSamples(session.id, set.index).catch(() => {});
-  if (session.autosave) {
+  persistSession(ses);
+  deleteSetSamples(ses.id, set.index).catch(() => {});
+  if (ses.autosave) {
     try {
-      await deleteFile(session.folder, set.file);
-      await saveSummary();
+      await deleteFile(ses.folder, set.file);
+      await saveSummary(ses);
     } catch (err) {
       showError(`Couldn't update the files: ${err.message}`);
     }
@@ -943,6 +961,9 @@ function analyzeSet(s, name) {
 }
 
 async function changeSetExercise(set, name) {
+  // the saves are this session's, whatever the app shows by the time they run: the History tap that
+  // blurs this input fires right after it (review 12-14, F1)
+  const ses = session;
   name = name.trim();
   if (name) rememberExercise(name);
   const { res, used, reps } = analyzeSet(set.samples, name);
@@ -954,7 +975,7 @@ async function changeSetExercise(set, name) {
   set.file = setFileName(set);
   // the rests next to it, in wall time: a resumed session's parts each run on their own clock
   // (startT restarts at 0), and its array position, not set.index (a restore may skip a set)
-  const sets = session.sets, p = sets.indexOf(set);
+  const sets = ses.sets, p = sets.indexOf(set);
   for (let k = Math.max(1, p); k <= Math.min(p + 1, sets.length - 1); k++) {
     const a = sets[k - 1], b = sets[k];
     b.restBefore = a.wallEnd != null && b.wallStart != null ? (b.wallStart - a.wallEnd) / 1000 : b.startT - a.endT;
@@ -962,15 +983,16 @@ async function changeSetExercise(set, name) {
   }
   fillSetCard(set);
   render();
-  persistSession();
-  if (session.autosave) await resave(set, oldFile);
+  persistSession(ses);
+  if (ses.autosave) await resave(set, oldFile, ses);
 }
 
-async function resave(set, oldFile) {
+// ses: the session the set is in, never the global after an await (it may be another one by then)
+async function resave(set, oldFile, ses) {
   try {
-    await saveSet(set);
-    if (oldFile !== set.file) await deleteFile(session.folder, oldFile);
-    await saveSummary();
+    await saveSet(set, ses);
+    if (oldFile !== set.file) await deleteFile(ses.folder, oldFile);
+    await saveSummary(ses);
   } catch (err) {
     showError(`Couldn't save: ${err.message}`);
   }
@@ -981,7 +1003,8 @@ function saveSummaryLater() {
   persistSession();
   if (!session.autosave) return;
   clearTimeout(summaryTimer);
-  summaryTimer = setTimeout(() => saveSummary().catch((err) => showError(`Couldn't save: ${err.message}`)), 800);
+  const ses = session;
+  summaryTimer = setTimeout(() => saveSummary(ses).catch((err) => showError(`Couldn't save: ${err.message}`)), 800);
 }
 
 // ---------- load-velocity profile (roadmap 4.3) ----------
@@ -1047,7 +1070,7 @@ function render() {
   } else if (running && lastSet) {
     state = "rest"; shown = lastSet;
     // a set from before a resume lives on the old clock: count its rest in wall time
-    restFrom = lastSet.restored ? now - (Date.now() - lastSet.wallEnd) / 1000 : lastSet.endT;
+    restFrom = !lastSet.restored ? lastSet.endT : lastSet.wallEnd != null ? now - (Date.now() - lastSet.wallEnd) / 1000 : null;
   } else if (running) {
     state = "ready";
   }
@@ -1074,7 +1097,7 @@ function render() {
       : last.flags.includes("no end anchor") ? "Pause at the top to lock the last rep in." : "";
   } else if (state === "rest") {
     $("heroLabel").textContent = `Rest · after ${what(shown)}`;
-    $("heroBig").textContent = formatTime(Math.max(0, now - restFrom));
+    $("heroBig").textContent = restFrom === null ? "--" : formatTime(Math.max(0, now - restFrom));
     stats([[shown.nReps, "reps"], [shown.bestMcv.toFixed(2), "best MCV"],
       [`${Math.round(shown.velLoss * 100)}%${shown.lossDoubt ? "?" : ""}`, "vel. loss"], [formatRpe(shown.rpeEst), "RPE est."]]);
     const e1 = shown.exercise && fitProfile(lvPoints(shown.exercise), shown.lift)?.e1rm;
@@ -1097,12 +1120,13 @@ function render() {
 
   $("clock").textContent = running ? `● ${formatTime(now)}` : "Not recording";
   $("clock").className = `pill ${running ? "live" : ""}`;
-  $("sessionBar").hidden = !sets.length;
+  const kept = session?.kept ?? [];
+  $("sessionBar").hidden = !sets.length && !kept.length;   // a session of kept sets only can still go (Delete, Export)
   $("exportBtn").hidden = running;
   $("deleteBtn").hidden = !session?.viewing || running;
-  if (sets.length) {
+  if (sets.length || kept.length) {
     const reps = sets.reduce((n, s) => n + s.nReps, 0);
-    $("sessionSummary").textContent = `${sets.length} set${sets.length === 1 ? "" : "s"} · ${reps} reps`;
+    $("sessionSummary").textContent = `${sets.length} set${sets.length === 1 ? "" : "s"} · ${reps} reps${kept.length ? ` · ${kept.length} kept as stored` : ""}`;
   }
   $("liveCard").hidden = state !== "set";
   if (state === "set") drawHeight();
@@ -1428,7 +1452,7 @@ window.barDebug = {
   persistReplays: false,      // store replayed sessions in history (testing)
   session: () => session,
   tracker: () => tracker,
-  summary: () => (session ? summaryCSV() : ""),
+  summary: () => (session ? summaryCSV(session) : ""),
   calRun: () => calRun,
   podCapture: false,          // true before Start: keep the pod's packets for downloadPodCapture()
   buzzes: () => buzzLog.slice(),

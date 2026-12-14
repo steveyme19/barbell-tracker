@@ -1442,25 +1442,101 @@ P2 for the app's own store. Codex's review (12-14) found two ways the app lost s
   - The problem: a restore skipped any stored set it couldn't bring back (no raw samples on this
     device, or no reps on re-analysis), so the next set took that set's index. That overwrote its
     raw samples in IndexedDB and its CSV name, and the next save wrote the record without it.
-  - Now (`resume.js`): such a set is kept as stored, with a card saying why ("Kept as stored: no
-    reps on re-analysis, raw samples kept"). Raw rows the record doesn't list (the app stopped
-    between the two writes) are kept the same way.
+  - Now (`resume.js` `planRestore`): such a set is kept as stored, with a card saying why ("Kept as
+    stored: no reps on re-analysis, raw samples kept").
   - The next index goes past every index the session has used: sets, kept sets, raw rows, and the
     record's own `nextIndex` mark. A set taken out with "Not a set" keeps its number used too.
+  - The record's set list and mark come from one pure function, `recordSets`.
 - **An import skipped any session already here,** so an incomplete copy imported first blocked
   the complete backup for good. Now (`planImport` in export.js):
-  - a session already here gets the set summaries and raw rows it's missing, and nothing stored
-    is overwritten (raw rows go in with IndexedDB `add`, never `put`);
-  - a raw row that differs from the stored one under the same index is reported and the stored
-    one kept;
-  - an export that lists a session, a set summary or a set's raw samples twice is refused,
-    because which copy is right can't be told.
-- **Tests.** `webapp/test/resume.mjs` covers Codex's case (set 1 with no reps: kept, next index
-  2), missing raw samples, an orphan row, the mark, an analysis that throws, and order and
-  duplicates. `export.mjs` adds 10 import checks.
-- **Checked in the app.** A seeded session (a real set, a no-reps set, an orphan row) restored set
-  1 and kept sets 2 and 3 with their cards, next index 3. After an edit the stored record still
-  listed all three with the mark 3.
+  - a session already here gets the set summaries and raw rows it's missing;
+  - nothing stored is overwritten: raw rows go in with IndexedDB `add`, never `put` (`importWrites`);
+  - a raw row that differs from the stored one under the same index is reported, and the stored
+    one is kept.
+
+**The second review (12-14)** found that the fix brought new ways to lose data. The fixes in
+resume.js and export.js each have a node test that fails without them (17 mutants). The ones in
+app.js (which node can't load) were checked in the app; session.csv's now has a test too (third
+review).
+- **A raw row with no summary** (the app stopped between the two writes) was kept as a placeholder.
+  The next save stored it as an empty summary, and the restore after that brought it back as a set
+  with no file, wall times or load: a 56-year rest, and "null" in session.csv.
+  - Now the placeholder carries `orphan: true` in the record and stays kept for good.
+  - The rest clock skips a set with no `wallEnd`.
+- **An import into the session on screen was undone by the next edit:** that edit saved the stale
+  copy over the repair.
+  - Now an import is refused while a session records, starts or ends, and one import runs at a time.
+  - A viewed session the file holds is taken off the screen first and shown again from the store.
+- **An import brought back a set taken out here.** An index under the stored mark with neither a
+  summary nor a raw row here was taken out here: it stays out and is reported.
+  - A record from before D48 has no mark, so its highest index + 1 stands in. A last set taken out
+    under an old build would still come back.
+- **The merge dropped the calibration and parts (D42) only the import knew**, which made
+  `reps.py --calib` willing to correct a pod-corrected part twice.
+  - Now this device's calibration is kept per part, the parts it lacks are filled in, and the part
+    count is the higher of the two.
+- **One duplicate made a whole file unimportable.** Builds from 10-17 to 10-25 could list an index
+  twice.
+  - Now `fromExport` returns `{ sessions, refused }`: a session with a duplicate or non-integer
+    index, a short column or no id is left out, with the reason, and the rest import.
+  - Such a stored record restores its last listing, the set whose raw samples the index holds, and
+    keeps the earlier one.
+- **An add() collision** aborted the import with a null error, and the app showed nothing.
+  - Now the reads, the plan and the writes are one readwrite transaction, all or nothing, and an
+    error is a real Error.
+- **A stored summary with no raw row,** and the import's raw row for another file under the same
+  index: reported, not added.
+- **session.csv dropped every kept set's row** on the first save after a resume.
+  - Now it writes them from their stored fields, in index order.
+  - The set column is the set's own number (its CSV's setNN), not the row position. Nothing reads
+    that column.
+- **A viewed session of kept sets only** offered no Delete or Export. Now it does.
+
+**The third review (12-14)** found five more, each now with a test that fails without it (9
+mutants), except F1, which a scratch harness ran on app.js's own functions:
+- **An import's summary landed on a different stored raw row** (I1). The store had raw row 1 and no
+  summary, and the import had another row 1 and its summary. The clash was reported and the stored
+  row kept, but the import's summary was added on top of it. Now a summary at a clashing index stays
+  out with its row.
+- **Rename and "Not a set" saved to whichever session was on screen after the save** (F1). One tap
+  on History blurs the name box, so the rename and the switch start together: the old CSV was deleted
+  from the other session's folder and that session's session.csv overwritten with no rows. Now both
+  keep the session they were made on, as the summary timer already did.
+- **session.csv's kept rows had no test** (F3). `summaryCSV` moved from app.js into resume.js (its
+  output byte-identical on five kinds of session), and resume.mjs checks one row per listing, in
+  index order, with no "null", "NaN" or "undefined" cell.
+- **`sessions.py --csv` named a set listed twice after its first listing** (I7), so reps.py read the
+  later set's samples as the earlier one's lift. Now the last listing, as everywhere else.
+- **Two tests couldn't fail:** the "taken out here" check couldn't tell the stored mark from the
+  highest index + 1 (I2), and nothing checked a calibration-only repair (I4). Both have a case now.
+
+**Not done.**
+- **Rest times next to a kept set** (R4): onSet, a rename, "Not a set" and the rest clock still look
+  only at the restored neighbours.
+- **Raw rows under a record that lists no sets** (R6, killed while saving the first set) are still
+  unreachable from the app.
+- **Kept sets in the counts** (rest of R7): the hero, the live set's number and the profile count
+  restored sets only.
+- **No Chrome test of `importSessions` itself.** Its write list is tested in node and it was checked
+  by hand.
+- **A failed raw-row read during a restore** (F4) drops that row from the index accounting, so the
+  next set can overwrite it. It needs a kill mid-save and then an IndexedDB read error.
+- **A rename onto a stale listing's file name** (F5) overwrites that listing's only CSV. It needs an
+  index listed twice under different names (builds 10-17 to 10-25).
+- **The app's own export of a session listing an index twice can't be imported back** (I5):
+  `fromExport` refuses it, though the store keeps and restores it.
+- **In a record from before D48 (no mark), a set the old restore dropped reads as taken out here**
+  (I6), so a later import won't bring it back. The same stored state as an old "Not a set": no
+  rule can tell them apart.
+- **An import's summary with no raw row, onto a stored raw row with no summary,** is added with
+  nothing to compare against (I1's shape without a clash to see).
+
+**Checked in the app:**
+- an orphan stayed kept through an edit and a reload;
+- an import over the viewed session reloaded it with every set;
+- a second import, and one during a replay, were refused;
+- a key collision wrote nothing;
+- a session of kept sets only showed Delete and Export.
 
 ## Proposed (say yes or no)
 

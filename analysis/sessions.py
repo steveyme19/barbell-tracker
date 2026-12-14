@@ -75,8 +75,10 @@ def set_csv(st):
 
 
 def csv_name(record, index):
-    """A stored set's CSV name: the record's, or one like the app's for a set the record hasn't got."""
-    meta = next((x for x in record["sets"] if x["index"] == index), {})
+    """A stored set's CSV name: the record's, or one like the app's for a set the record hasn't got.
+    An index listed twice (an older app reused one, D48): the last listing, the set whose raw samples
+    are stored under it (the later set overwrote the row), as main() and calibration_json read it."""
+    meta = next((x for x in reversed(record["sets"]) if x["index"] == index), {})
     return meta.get("file") or f"bar-{meta.get('lift') or 'free'}-{record['stamp']}-set{index + 1:02d}.csv"
 
 
