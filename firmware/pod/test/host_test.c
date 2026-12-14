@@ -1053,6 +1053,15 @@ static void t_unused(void) {
   check(podcrp_unused(l, now), "no HELLO: dropped at 30 s");
   check(!podcrp_unused(l, now + 100), "said once, not on every pass after it");
 
+  // a HELLO taken on the 30 s pass itself counts: ble.ino checks after crpIn/crpOut, and podcrp_unused
+  // looks at the session before the clock (ble.md 2.2), so a client that just opened one keeps its link
+  l = fresh(PODCRP_BLE);
+  fired = false;
+  for (; now < 1000 + PODCRP_NO_SESSION_MS; now += 100) { pass(l); fired |= podcrp_unused(l, now); }
+  feed(l, C_HELLO);
+  pass(l);                                    // now = the link's 30 s: this pass takes the HELLO
+  check(!fired && !podcrp_unused(l, now) && podcrp_in_session(l), "a HELLO taken on the 30 s pass counts: kept, in a session");
+
   l = fresh(PODCRP_BLE);
   podcrp_unused(l, now);
   open_session(l, 247);
