@@ -4,7 +4,7 @@
 //
 //   node webapp/test/resume.mjs
 
-import { planRestore, nextSetIndex, recordSets, summaryCSV, ORPHAN_WHY, STALE_WHY } from "../resume.js";
+import { planRestore, nextSetIndex, recordSets, summaryCSV, ORPHAN_WHY, STALE_WHY, SET_FIELDS } from "../resume.js";
 
 let fails = 0;
 const check = (ok, msg) => { console.log(`${ok ? "PASS" : "FAIL"}  ${msg}`); if (!ok) fails++; };
@@ -79,13 +79,18 @@ const idx = (xs) => xs.map((x) => (x.summary ?? x).index);
   check(none.nextIndex === 5 && none.sets.length === 1 && !("keptWhy" in none.sets[0]),
     "recordSets: a session of kept sets only keeps them and its mark goes past them (keptWhy isn't stored)");
 }
+{ // the app's stored fields keep how a set was closed (D49): without byEnd and dataEndT a restore or a rename
+  // can't ask the session's end again (stopcue.mjs section 6 renames a stored set through this list)
+  const row = recordSets({ sets: [{ index: 0, exercise: "Deadlift", lossDoubt: "", byEnd: true, dataEndT: 41.25 }], mark: 1 }, SET_FIELDS).sets[0];
+  check(row.byEnd === true && row.dataEndT === 41.25 && row.lossDoubt === "",
+    `SET_FIELDS keeps byEnd and dataEndT (${JSON.stringify({ byEnd: row.byEnd, dataEndT: row.dataEndT })})`);
+}
 { // session.csv (summaryCSV, review 12-14 R3): one row per listing, kept ones too, from their stored fields, in
   // index order, the set column the set's own number. Restored from a stored record: set 1 (index 0) back, a
   // placeholder for raw samples with no summary (stored form: every field null), index 2 listed twice (the
   // stale listing first), set 4 kept with full fields (no raw samples here), set 5 taken out, set 6 back, and
   // set 7 recorded after the resume (its own part's clock, no wall time, a data gap)
-  const FIELDS = ["index", "part", "exercise", "load", "rpe", "file", "restBefore", "wallStart", "wallEnd",
-    "lift", "nReps", "bestMcv", "lastMcv", "velLoss", "avgRom", "rpeEst", "lossDoubt", "gaps"];
+  const FIELDS = SET_FIELDS;   // the app's own list
   const W = Date.UTC(2026, 9, 20, 18);
   const full = (i, exercise, extra = {}) => ({ index: i, part: 1, exercise, load: "100", rpe: "8", file: `bar-squat-S-set0${i + 1}.csv`,
     restBefore: i ? 90 : null, wallStart: W + i * 60e3, wallEnd: W + i * 60e3 + 30e3, lift: "squat", nReps: 5, bestMcv: 0.51,

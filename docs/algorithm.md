@@ -620,6 +620,16 @@ Flag a rep (show it in the app, don't hide it) when:
   - Any of these makes the set's velocity loss uncertain, flag or no flag: no stop cue, a "?" on
     the figure, and the set stays out of the load-velocity profile. A false stop is worse than a
     missed one (D46).
+- **cut off** (D49, the set, not a rep): the session ended (End, or the link down at End) before the
+  set's end was seen. The set was closed by the data's end, not by 15 s of quiet, and either no still
+  anchored any of its reps, or the data stopped less than 2 s (`TRAIL`) after its last rep's end. With
+  no anchor the reps ride on unanchored drift and the last can be half a concentric (the 360 lb squat
+  ended mid rep 3 read 43%, 26% intact); with a short trail the last rep's end was decided without the
+  samples after it (the 10-31 deadlift read as a free lift: 0.603, 0.581 intact). Its loss is uncertain
+  the same way, and the card says the data ended before the set did. A set a still anchored and 2 s
+  followed keeps its reps: under the lift's own profile they're the set's as far as it got. A restore or a rename re-analyzes the set's own samples, which don't hold the session's
+  end, so the set keeps how it was closed (`byEnd`, `dataEndT`) and the rule is asked again of the
+  new reps: under another lift they can lose the anchor or the trail the old ones had.
 
 ## 11. Bar path (2D)
 

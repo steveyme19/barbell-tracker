@@ -112,6 +112,29 @@ const HOLED = [
   [SET1102_1, "deadlift", { omit: [[12655, 8]] }],
 ].map(([rel, lift, opt]) => [rel, lift, { ...opt, hole: true, doubt: "data gap" }]);
 
+// The session ends at a row (D49): End tapped, or the link gone at End; every row from there left out
+// (--omit=row:1000000). As a session Python and JS must agree on the one set's loss doubt, with the
+// known answer: "cut off" when no still anchored a rep or the data stopped under TRAIL past the last
+// rep's end; "" for a set a still anchored and the trail followed (a true prefix of the set)
+const G1031 = "analysis/data/gym-2026-10-31";
+const ENDED = [
+  [SQUAT360, "squat", 4283, "cut off"],                // mid rep 3: 43.2% (26.2% intact), none anchored
+  [SQUAT360, "squat", 4900, "cut off"],                // 2.2 s after rep 3, before its still: 32.5%
+  [SQUAT360, "squat", 5500, ""],                       // after the still: 26.0%, certain
+  [`${G1031}/session-2026-10-31-140809/bar-squat-2026-10-31-1408-set01.csv`, "squat", 5641, "cut off"],   // best 0.985 (0.948)
+  [`${G1031}/session-2026-10-31-140809/bar-squat-2026-10-31-1408-set01.csv`, "squat", 3825, "cut off"],   // best 1.019
+  [`${G1031}/session-2026-10-31-144712/bar-machine-2026-10-31-1447-set01-ham-curl.csv`, "machine", 1851, "cut off"],
+  // anchored, but the data stopped 0.53 s after the last rep's end: 0.603 (0.581 intact)
+  [`${G1031}/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv`, "free", 3261, "cut off"],
+  [`${G1031}/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv`, "deadlift", 3700, ""],   // 2 reps, 2.6 s trail
+  // TRAIL's edge, pinned on both sides (D49 review 12-18): a data end rounded to a block passes the rest
+  [`${G1031}/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv`, "deadlift", 2791, "cut off"],   // 1.986 s
+  [`${G1031}/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv`, "deadlift", 2838, ""],          // 2.210 s
+  [SET1102_1, "deadlift", 12097, "cut off"],           // a true prefix, but 1.24 s after rep 2: doubted all the same
+  [SET1102_1, "deadlift", 12520, ""],                  // the same 2 reps, 3.25 s after: 15.2%, certain
+  [SET1102_2, "deadlift", 10531, ""],                  // 2 anchored reps, 9.6 s of trail
+];
+
 const defaults = [
   "analysis/data/fake_reps_pause.csv",
   "analysis/data/fake_reps_nopause.csv",
@@ -342,6 +365,7 @@ for (const [rel, tol, rom] of [[SET1102_1, [0.08, 0.08, 0.13], [0.03, 0.03, 0.06
 // the holed recordings as a session too: sets.py's loss_doubt and sets.js's lossDoubt must agree, and say
 // it: the loss can't cue a stop (D47)
 for (const [rel, lift, opt] of HOLED) sessions.push([rel, [lift], null, null, { omit: opt.omit, doubt: opt.doubt }]);
+for (const [rel, lift, row, doubt] of ENDED) sessions.push([rel, [lift], null, null, { omit: [[row, 1000000]], doubt }]);
 for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : sessions) {
   const file = path.resolve(ROOT, rel);
   if (!existsSync(file)) { console.log(`skip (not found): ${rel}`); continue; }
@@ -390,6 +414,10 @@ for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : se
   if (opt?.doubt !== undefined && (js.length !== 1 || js[0].lossDoubt !== opt.doubt)) {
     problems.push(`known answer: one set, loss doubt "${opt.doubt}", got ${js.length} sets [${js.map((s) => `"${s.lossDoubt}"`)}]`);
   }
+  // every whole recording here ends after its sets' stills and trails: nothing makes a loss uncertain (D47, D49)
+  if (opt?.doubt === undefined && js.some((s) => s.lossDoubt)) {
+    problems.push(`known answer: no loss doubt, got [${js.map((s) => `"${s.lossDoubt}"`)}]`);
+  }
   if (expect && JSON.stringify(js.map((s) => s.reps.length)) !== JSON.stringify(expect)) {
     problems.push(`known answer: reps per set ${JSON.stringify(expect)}, got ${JSON.stringify(js.map((s) => s.reps.length))}`);
   }
@@ -415,7 +443,7 @@ for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : se
   const truthNote = truth ? `, MCV vs truth worst ${(worstTruth * 100).toFixed(1)}%` : "";
   const sname = `${rel}${opt?.omit ? ` ${omitArg(opt.omit)}` : ""}`;
   if (problems.length) { failures++; console.log(`FAIL session ${sname}\n  ${problems.join("\n  ")}`); }
-  else console.log(`PASS session ${sname} [${lifts}]: ${js.length} sets (${js.map((s) => s.lift).join(", ")}), rests ${js.slice(1).map((s) => formatTime(s.restBefore)).join(" ")}${truthNote}, ${drops.length} dropped (samples kept)`);
+  else console.log(`PASS session ${sname} [${lifts}]: ${js.length} sets (${js.map((s) => s.lift).join(", ")}), rests ${js.slice(1).map((s) => formatTime(s.restBefore)).join(" ")}${truthNote}, ${drops.length} dropped (samples kept)${js.some((x) => x.lossDoubt) ? `, loss doubt ${js.map((x) => `"${x.lossDoubt}"`)}` : ""}`);
 }
 
 // ---------- live: the 2026-10-31 gym sets as the app sees them mid-set (D40) ----------
@@ -561,6 +589,59 @@ for (const [rel, vertical] of process.argv.length > 2 ? [] : gate) {
   if (vertical && !(py.nudge <= 1e-9)) problems.push(`Python's vertical moved ${py.nudge.toExponential(1)} under a 1e-12 nudge (chaotic: SN_FLOOR?)`);
   if (problems.length) { failures++; console.log(`FAIL vertical ${path.basename(rel)}\n  ${problems.join("\n  ")}`); }
   else console.log(`PASS vertical ${path.basename(rel)} (${r.fs.toFixed(0)} Hz): ${vertical ? `the vertical, JS vs Python worst ${worst.toExponential(1)}, a 1e-12 nudge moves it ${py.nudge.toExponential(1)}` : "|a| - g, both"}`);
+}
+
+// ---------- the session's end at many rows (D49): sets.py vs the tracker's finish() ----------
+// The close is where JS and Python last parted (D47's second review). Every 141st row of the real sets
+// as the session's last: the same sets, reps, MCVs and loss doubt. One Python run per recording.
+const END_ROWS_PY = `
+import sys, json, warnings
+warnings.filterwarnings("ignore")
+import reps as R, sets as S
+f, lift, rows = sys.argv[1], sys.argv[2], [int(x) for x in sys.argv[3].split(",")]
+t, a = R.load_phyphox(f, R.AXIS); acc, g = R.load_imu(f, len(t))
+out = []
+for r in rows:
+    ss = S.find_sets(t[:r], a[:r], [lift], acc[:r], g[:r])
+    out.append([[s["loss_doubt"], [float(q["mcv"]) for q in s["reps"]], s["start_t"]] for s in ss])
+print(json.dumps(out))
+`;
+for (const [rel, lift] of process.argv.length > 2 ? [] : [
+  [SQUAT360, "squat"],
+  [`${G1031}/session-2026-10-31-140809/bar-squat-2026-10-31-1408-set01.csv`, "squat"],
+  [`${G1031}/session-2026-10-31-141021/bar-squat-2026-10-31-1410-set01.csv`, "squat"],
+  [`${G1031}/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv`, "deadlift"],
+  [`${G1031}/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv`, "free"],
+  [`${G1031}/session-2026-10-31-144712/bar-machine-2026-10-31-1447-set01-ham-curl.csv`, "machine"],
+  [SET1102_1, "deadlift"], [SET1102_2, "deadlift"],
+  ["analysis/data/bar-deadlift-2026-10-23-1857-set01.csv", "deadlift"]]) {
+  const file = path.resolve(ROOT, rel);
+  const buf = readFileSync(file);
+  const rec = await parseRecording(file, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  const rows = [];
+  for (let r = 300; r < rec.t.length; r += 141) rows.push(r);
+  const py = JSON.parse(execFileSync(PYTHON, ["-c", END_ROWS_PY, file, lift, rows.join(",")],
+    { cwd: path.join(ROOT, "analysis"), encoding: "utf8", maxBuffer: 1 << 26 }));
+  const problems = [];
+  const doubts = {};
+  rows.forEach((r, k) => {
+    const tr = new SessionTracker({ liftFor: () => lift });
+    for (let i = 0; i < r; i++) tr.push({ t: rec.t[i], ax: rec.ax[i], ay: rec.ay[i], az: rec.az[i], gx: rec.gx[i], gy: rec.gy[i], gz: rec.gz[i] });
+    tr.finish();
+    const js = tr.sets, p = py[k];
+    for (const x of js) doubts[x.lossDoubt || "certain"] = (doubts[x.lossDoubt || "certain"] ?? 0) + 1;
+    if (js.length !== p.length) { problems.push(`row ${r}: ${js.length} sets JS, ${p.length} Python`); return; }
+    js.forEach((x, j) => {
+      const [pd, pm, pt] = p[j];
+      if (x.lossDoubt !== pd) problems.push(`row ${r} set ${j + 1}: loss doubt JS "${x.lossDoubt}" vs Python "${pd}"`);
+      if (x.reps.length !== pm.length) problems.push(`row ${r} set ${j + 1}: ${x.reps.length} reps JS, ${pm.length} Python`);
+      else if (x.reps.some((q, i) => Math.abs(q.mcv - pm[i]) > MCV_TOL)) problems.push(`row ${r} set ${j + 1}: MCVs differ`);
+      if (Math.abs(x.startT - pt) > 0.01) problems.push(`row ${r} set ${j + 1}: start JS ${x.startT.toFixed(2)} vs Python ${pt.toFixed(2)}`);
+    });
+  });
+  const what = `${rows.length} ends (${Object.entries(doubts).map(([k, v]) => `${v} ${k}`).join(", ")})`;
+  if (problems.length) { failures++; console.log(`FAIL session ends ${rel} [${lift}]: ${what}\n  ${problems.slice(0, 8).join("\n  ")}`); }
+  else console.log(`PASS session ends ${rel} [${lift}]: ${what}, JS and Python agree`);
 }
 
 // ---------- the rack filter's ends (analysis/sets.py drop_rack_moves vs webapp/sets.js) ----------

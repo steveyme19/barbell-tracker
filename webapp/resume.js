@@ -12,6 +12,11 @@
 
 import { gapText } from "./gaps.js";
 
+/** The summary fields a set is stored with (app.js sessionRecord, through recordSets). byEnd and dataEndT
+ * say how the set was closed, so a restore or a rename can ask D49 again (sets.js resummarize). */
+export const SET_FIELDS = ["index", "part", "exercise", "load", "rpe", "file", "restBefore", "wallStart", "wallEnd",
+  "lift", "nReps", "bestMcv", "lastMcv", "velLoss", "avgRom", "rpeEst", "lossDoubt", "gaps", "byEnd", "dataEndT"];
+
 /** The next set index: past every set and kept set here, every raw row, and the stored mark. */
 export function nextSetIndex({ sets = [], kept = [], rowIndices = [], mark = 0 }) {
   let m = Number.isInteger(mark) && mark > 0 ? mark : 0;

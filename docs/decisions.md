@@ -1428,7 +1428,7 @@ none. The pod's ring covers any outage shorter than 38 s.
   certain. The 10-31 squat cut at row 4283 reads 43.2% (26.2% intact, red at 30 and 40%), and the
   10-31 1408 squat's best 0.985 (0.948) goes into the profile. The card does say "link lost". There
   is no hole for this rule to see: the samples just stop. The live cue isn't affected (21.9%, the
-  20% it gives intact). Next to fix.
+  20% it gives intact). Fixed by D49.
 - **The estimator itself.** A hole could force the window onto turnaround anchors instead (it
   can't be trusted to the straight line), but that changes results. Left until real recordings
   with holes exist to judge it.
@@ -1538,6 +1538,112 @@ mutants), except F1, which a scratch harness ran on app.js's own functions:
 - a second import, and one during a replay, were refused;
 - a key collision wrote nothing;
 - a session of kept sets only showed Delete and Export.
+
+**D49 (2026-12-18): a set the session's end cut off has an uncertain loss**
+
+D47's third review (12-14) found a false red that a hole doesn't explain. The session ends (End tapped, or
+the link down at End) before the set's end was seen, and the tracker closes the open set at `finish()`
+on whatever it has. The 10-31 360 lb squat ended mid rep 3 reads 3 reps and 43.2%, certain: red at 30
+and 40% on a set whose intact card is 26.2%. The 10-31 1408 squat's best reads 0.985 (0.948 intact) and
+goes into the profile. Nothing is missing that D47's rule could see: the samples just stop. It was there
+before D47. A healthy link gives it too, End tapped within about 4 s of the last rep (3.76 s on the 1413 squat).
+
+**Why the numbers go wrong.** A set closed by quiet always gets `TRAIL` (2 s) after its last motion
+and, usually, a still that anchors its last rep. Cut off, it may have neither:
+- no still anchored any rep (a no-pause squat is one window, anchored only by the still after it):
+  every rep rides on unanchored drift and the last can be half a concentric;
+- or the data stopped less than `TRAIL` after the last rep's end, so where that rep ends was decided
+  without the samples after it (the 10-31 deadlift read as a free lift: 0.603, 0.581 intact).
+
+**The rule.** A set closed by the data's end, not by `SET_GAP` of quiet, whose reps no still anchored, or
+whose data stopped under `TRAIL` after its last rep's end, has an uncertain loss with its own reason,
+"cut off": no stop cue, a "?" on the figure, kept out of the load-velocity profile, and the card says
+"the data ended before the set did". `sets.py` `cut_off` (the last segment `find_segments` left open),
+`sets.js` `cutOff` (the tracker's `finish()`). A set that a still anchored and the trail followed keeps
+its reps certain: under the lift's own profile they are the intact set's reps as far as they go (the
+11-02 deadlift ended between reps 2 and 3 reads 2 reps and 15.2%, which is what the set read then).
+The review found one exception, a still the data's end itself makes (below, not done).
+
+**How it was chosen.** Every 47th row of 8 real recordings (9 lift readings) as the session's last
+row: 965 sets. Before, 368 read certain but weren't the intact reps. The candidates, each scored on
+those ends, on 55 intact sets (real and synthetic, the handled fixtures included):
+- doubt when no rep is anchored: 25 left (all the deadlift read as a free lift), 60 true prefixes
+  doubted, no intact set changed;
+- drop the possibly unfinished last rep instead, as the live reading does: 220 left (the reps before
+  it ride the same drift) and 124 sets gone;
+- doubt when the analysis's last rep is unanchored: 25 left, 209 true prefixes doubted, and the
+  sensor-handled fixture's last set doubted (the last set of every phone-on-bar session);
+- doubt when the data stops under `TRAIL` after the last active block: none left, but every real
+  set but the 10-23 deadlift doubted (a saved set file ends 2 s after it);
+- the rule as built: none left, 93 true prefixes doubted, no intact set changed.
+
+**Restore and rename ask it again.** They re-analyze the set's own samples, which end where its file
+does: the session's end isn't in them. The review (12-18, confirmed by a second agent) found that
+handing on the old doubt isn't enough: a deadlift ended right after its last rep is anchored and
+trailed under the deadlift profile, so certain, but renamed to a name that reads as a free lift its
+reps lose the anchor, and it read certain and red (row 5752 of the 10-31 deadlift: 26.1%, 10.0% intact;
+187 of 2298 renames in the reviewer's sweep, 158 of them not the intact reps). So every set keeps how it
+was closed, `byEnd` and `dataEndT` (the tracker's clock at End), in the record and the export, and
+`sets.js` `resummarize` asks D49 again of the new reps. A record from before those fields keeps a
+stored "cut off"; D47's "data gap" (from spans the set's file doesn't hold) is kept as it was and
+outranks the end, as it does in the tracker (the first build of this let a cut turn it into "cut off":
+the 11-02 deadlift with 16 s lost before rep 2 and the session ended after it, 13 of 61 ends). The
+field list moved to `resume.js` (`SET_FIELDS`) so a test can hold it. The card's and session.csv's
+words come from one place (`gaps.js` `doubtWhy`).
+
+**Tests.**
+- `parity.mjs` (401 PASS):
+  - 13 session ends with known answers (8 "cut off", 5 certain), JS against Python, two of them on
+    TRAIL's edge (1.986 s and 2.210 s of trail), so a data end rounded to a block fails;
+  - every 141st row of the 9 readings as the session's last, JS against Python: 537 ends, sets, reps,
+    MCVs and doubt all agree;
+  - and every whole recording now must read with no doubt at all.
+- `stopcue.mjs` section 6: the squat ended mid rep 3 is red at no target; at every 47th row of the 9
+  readings, a set whose loss isn't uncertain is the intact set's reps as far as they go; at every 4th
+  of those ends, each set the end closed is re-analyzed under all 5 profiles (a rename, or a restore
+  under its own), and a re-analysis whose loss isn't uncertain is the intact set's reps under that
+  profile as far as they go (1,005 re-analyses, 418 certain). Where the whole set read under that
+  profile has no such rep (the 11-02 drop deadlift read as a free lift finds none of its 3), each rep
+  must at least be one the set has. Each reading must run some re-analyses (a field renamed away would
+  otherwise pass them all with none). Two more: the 11-02 deadlift's "data gap" from 16 s lost before
+  rep 2 survives a restore and a rename, ended there or not; and the 10-31 deadlift ended at row 5752,
+  written through the app's own field list and restored, is cut off renamed to a free lift. 89 PASS.
+  Handing the old doubt on instead (the bug the first review found) fails it: 12 renames certain and
+  wrong.
+- `resume.mjs`: the app's field list keeps `byEnd` and `dataEndT`.
+- `gaps.mjs`: the card's words for "cut off".
+
+**What it costs.** A set ended this way loses its cue and its profile point even when its reps were
+right (93 of the 965). That is only for the set the session's end closed, ended within 15 s of its
+last motion and before a still and 2 s of trail followed: none of the 55 intact sets.
+
+**Not done here.** The review's last three were there before D49 (the same at HEAD), in `reps.py`, not
+in the end rule:
+- A still the data's end makes (the review's one false red that survives, a synthetic fixture):
+  `fake_motion_deadlift_soft` ended at rows 5330 to 5333 (4 rows, 19 ms) finds a 0.34 s still at the
+  very end, the slow start of rep 5's pull, which the next rows break. It anchors a 17 s window as an
+  ordinary one: 4 reps, 41.9% certain, red at 20 to 40% (intact 20.1%, truth 16.7%), best 0.571 into
+  the profile. A live pass landing there cues every target with no End at all. The fix belongs in
+  the still finder (a still that runs into the last sample isn't one yet until it's long enough),
+  which moves every live anchor: its own decision, scored on parity and stopcue.
+- A floor lift read under a top-rest profile (a blank name, or a name with no squat, bench or
+  deadlift in it): reps flagged only "turnaround anchors" in a window no still closed count as
+  anchored. The 11-02 drop deadlift ended just after rep 1 reads one rep at 0.266 as a free lift,
+  0.241 as a deadlift, and the whole set as a free lift reads no set; the held hitch fixture gives
+  one-rep sets of 0.136 and 0.148 (truth 0.194, 0.201). One rep, so never red, but a wrong best on the
+  card and, named and loaded, in the profile. `stopcue.mjs` checks these reps are real, not their MCVs.
+- Below 150 Hz (the browser's 60 Hz), a hole right after the last rep counts as trail: D47 doesn't
+  look for holes there (its rate gate), and the same hole reads the same rep wrong with no End at all.
+- The RPE estimate still reads the last rep's MCV on a cut-off set (a half rep's).
+- A squat renamed to a deadlift name (one big-3 lift to another: mislabelled, so every number is off
+  anyway) and ended 3 to 5 s after its last rep can read that rep off the whole set's reading under the
+  wrong name: the deadlift profile reads the racking as a bottom, which moves the rep before it (10-31
+  1410 squat: 25.8 to 27.4% against 23.8%). The test reports these and doesn't fail on them.
+- The link lost mid-set, End later, the reps before the loss anchored and trailed: the set reads
+  certain over the reps seen. That's a true prefix: its loss is the one the set had reached by then,
+  the one the live reading gave too, not a number the cut makes up (it can sit above the whole set's,
+  15.2% against 11.9% on the 11-02 deadlift, whose rep 3 beat rep 2). The card says "link lost";
+  whether reps went unseen isn't marked.
 
 ## Proposed (say yes or no)
 

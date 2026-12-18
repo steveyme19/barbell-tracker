@@ -3,12 +3,12 @@
 import { PhoneSource, NativeSensorSource, ReplaySource, PodSource, PodWebSource, PodNativeSource } from "./sources.js";
 import { isNativeApp, keepScreenOn, saveFile, deleteFile, shareFiles, recordInBackground, askNotifications, vibrateNative } from "./native.js";
 import { analyze, magnitude, imuOf, liftFromName, liftForExercise, median, SETTINGS } from "./reps.js";
-import { SessionTracker, setSummary, closedSetReps, formatTime, formatRpe, liveReading, stopCue } from "./sets.js";
-import { gapsNear, gapText } from "./gaps.js";
+import { SessionTracker, setSummary, resummarize, closedSetReps, formatTime, formatRpe, liveReading, stopCue } from "./sets.js";
+import { doubtWhy, gapsNear, gapText } from "./gaps.js";
 import { parseRecording, toCSV } from "./fileio.js";
 import { askPersist, putSession, getSession, listSessions, putSetSamples, getSetSamples, getSessionData, deleteSession,
   deleteSetSamples, importSessions, setIndices, COLS } from "./store.js";
-import { planRestore, nextSetIndex, recordSets, summaryCSV } from "./resume.js";
+import { planRestore, nextSetIndex, recordSets, summaryCSV, SET_FIELDS } from "./resume.js";
 import { toExport, fromExport, planImport, importWrites } from "./export.js";
 import { fitProfile } from "./lv.js";
 import { fitCalibration, applyCalibration, applyPodCalibration, podCalibrationFor, podCalibrationProblem, podHex,
@@ -513,9 +513,6 @@ async function finishSession(ses, src) {
 
 // ---------- stored sessions: history, resume ----------
 
-const SET_FIELDS = ["index", "part", "exercise", "load", "rpe", "file", "restBefore", "wallStart", "wallEnd",
-  "lift", "nReps", "bestMcv", "lastMcv", "velLoss", "avgRom", "rpeEst", "lossDoubt", "gaps"];
-
 // calibration: per part, what its samples were corrected with (startSession): { "1": { source: "pod",
 // serial, calibration: the pod-calibration.json applied or null }, "2": { source: "phone", calibration } }.
 // Each set says its part, so sessions.py can tell which set CSVs are already corrected (D42).
@@ -565,8 +562,9 @@ async function restoreSets(rec) {
   for (const { x, k } of cards.sort((a, b) => a.index - b.index)) {    // oldest first: the list puts the newest on top
     if (k) { addKeptCard(k); continue; }
     const set = { ...x.summary, samples: x.raw.samples, tAbs: x.raw.tAbs, restored: true };
-    // a doubt stays (D47): a hole in the spans that opened or closed the set lies past the samples kept
-    Object.assign(set, setSummary(x.used, x.reps, set.tAbs, x.res.hole || !!x.summary.lossDoubt), { reps: x.reps, analysis: x.res, restBefore: x.summary.restBefore });
+    // a doubt stays (D47): a hole in the spans that opened or closed the set lies past the samples kept;
+    // the session's end is asked again (D49)
+    Object.assign(set, resummarize(x.used, x.reps, set, x.res), { reps: x.reps, analysis: x.res, restBefore: x.summary.restBefore });
     session.sets.push(set);
     addSetCard(set);
   }
@@ -916,7 +914,7 @@ function fillSetCard(set) {
   c.querySelector(".set-stats").innerHTML = [
     [set.nReps, "reps"], [set.bestMcv.toFixed(2), "best MCV"],
     [`${Math.round(set.velLoss * 100)}%${set.lossDoubt ? "?" : ""}`, "vel. loss", stopCue(set.velLoss, set.lossDoubt, vlTarget),
-      set.lossDoubt ? "uncertain: a gap in the data in or near this set (no stop cue, not in the profile)" : ""],
+      set.lossDoubt ? `uncertain: ${doubtWhy(set.lossDoubt)} (no stop cue, not in the profile)` : ""],
     [formatRpe(set.rpeEst), "RPE est."],
   ].map(([v, l, over, why]) => `<div><span${over ? ' class="over" title="over your velocity-loss target"'
     : why ? ` title="${why}"` : ""}>${v}</span><label>${l}</label></div>`).join("");
@@ -968,7 +966,7 @@ async function changeSetExercise(set, name) {
   if (!reps.length) { showError("No reps with that lift setting; kept the old one."); fillSetCard(set); return; }
   const oldFile = set.file;
   const oldS = set.startT, oldE = set.endT;
-  Object.assign(set, setSummary(used, reps, set.tAbs, res.hole || !!set.lossDoubt), { reps, analysis: res, exercise: name });   // a doubt stays (D47)
+  Object.assign(set, resummarize(used, reps, set, res), { reps, analysis: res, exercise: name });   // D47's doubt stays, D49 asked again
   if (set.wallStart != null) { set.wallStart += (set.startT - oldS) * 1000; set.wallEnd += (set.endT - oldE) * 1000; }
   set.file = setFileName(set);
   // the rests next to it, in wall time: a resumed session's parts each run on their own clock
@@ -1058,7 +1056,7 @@ function render() {
   let shown = null;                                    // the set whose numbers are shown
 
   if (running && liveReps.length) {
-    const s = { ...setSummary(live.lift, liveReps, live.tAbs, !!live.lossDoubt), index: sets.length, exercise: seg?.exercise ?? exercise };
+    const s = { ...setSummary(live.lift, liveReps, live.tAbs, false, false, live.lossDoubt ?? ""), index: sets.length, exercise: seg?.exercise ?? exercise };
     if (tracker.quietFor >= REST_AFTER && now - s.endT >= REST_AFTER) {
       state = "rest"; restFrom = s.endT;               // provisional: more reps soon = same set
     } else {

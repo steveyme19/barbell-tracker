@@ -145,13 +145,30 @@ def rpe_estimate(lift, last_mcv):
     return (clamp(rpe - 1), clamp(rpe + 1))
 
 
-def loss_doubt(reps, hole=False):
-    """Why a set's velocity loss can't cue a stop or join the load-velocity profile, or "" (D47). A false
-    stop is worse than a missed one (D46), so a hole in the samples that could hide a move (analyze()'s
-    "hole") makes the loss uncertain: it could have moved the best rep or the last, or erased one. The
-    analysis says it, not the reps: a rep the hole erased, or that drop_rack_moves dropped, carries no
-    flag. A rep flagged "data gap" counts too."""
-    return "data gap" if hole or any("data gap" in r["flags"] for r in reps) else ""
+def loss_doubt(reps, hole=False, cut=False):
+    """Why a set's velocity loss can't cue a stop or join the load-velocity profile, or "" (D47, D49). A
+    false stop is worse than a missed one (D46), so a hole in the samples that could hide a move
+    (analyze()'s "hole") makes the loss uncertain: it could have moved the best rep or the last, or erased
+    one. The analysis says it, not the reps: a rep the hole erased, or that drop_rack_moves dropped,
+    carries no flag. A rep flagged "data gap" counts too. cut: the data ended before the set's end was
+    seen (cut_off)."""
+    if hole or any("data gap" in r["flags"] for r in reps):
+        return "data gap"
+    return "cut off" if cut else ""
+
+
+def cut_off(by_end, reps, last_end_t, data_end_t):
+    """The data ended before the set's end was seen (D49). by_end: the session ended (End, or the link
+    down at End) less than SET_GAP after the set's last active block, so no quiet closed it. Then:
+    - no still anchored any rep: the reps ride on unanchored drift and the last may be half a
+      concentric (the 10-31 squat ended mid rep 3 reads 43%, 26% intact; a half rep's MCV can top the
+      set's best);
+    - or the data stopped less than TRAIL after the last rep's end (last_end_t, data_end_t: session
+      times), the trail every set closed by quiet gets: where that rep ends was decided without it.
+    A set that a still anchored, and the trail followed, keeps those reps: a true prefix of the set."""
+    if not by_end:
+        return False
+    return all("no end anchor" in r["flags"] for r in reps) or data_end_t - last_end_t < TRAIL
 
 
 def outer_hole(before, seg_t, after, r):
@@ -177,9 +194,9 @@ def outer_spans(t, b0, b1, i0, i1):
     return t[k0:i0], t[i1 + 1:k1 + 1]
 
 
-def set_summary(lift, reps, t_abs, hole=False):
+def set_summary(lift, reps, t_abs, hole=False, cut=False):
     """Numbers for the set card and session.csv. t_abs = absolute times of the samples; hole = the
-    analysis found a hole that could hide a move (D47)."""
+    analysis found a hole that could hide a move (D47); cut = the data ended before the set did (D49)."""
     mcvs = np.array([r["mcv"] for r in reps])
     roms = np.array([r["rom"] for r in reps])
     return dict(
@@ -187,7 +204,7 @@ def set_summary(lift, reps, t_abs, hole=False):
         start_t=float(t_abs[reps[0]["start"]]), end_t=float(t_abs[reps[-1]["end"]]),
         best_mcv=float(mcvs.max()), last_mcv=float(mcvs[-1]),
         vel_loss=float(1 - mcvs[-1] / mcvs.max()), avg_rom=float(roms.mean()),
-        rpe_est=rpe_estimate(lift, float(mcvs[-1])), loss_doubt=loss_doubt(reps, hole),
+        rpe_est=rpe_estimate(lift, float(mcvs[-1])), loss_doubt=loss_doubt(reps, hole, cut),
     )
 
 
@@ -198,8 +215,10 @@ def find_sets(t, a_raw, lifts, acc=None, gyro=None):
     profile used, rest before."""
     t = t - t[0]
     active, starts = block_activity(t, a_raw)
+    segs = find_segments(active)
+    gap = int(round(SET_GAP / BLOCK))
     sets = []
-    for b0, b1 in find_segments(active):
+    for k, (b0, b1) in enumerate(segs):
         i0 = int(np.searchsorted(t, b0 * BLOCK - LEAD))                       # first t >= ...
         i1 = int(np.searchsorted(t, (b1 + 1) * BLOCK + TRAIL)) - 1           # last t < ...
         named = lifts[min(len(sets), len(lifts) - 1)]
@@ -214,7 +233,10 @@ def find_sets(t, a_raw, lifts, acc=None, gyro=None):
             continue                         # plates, a bump, the sensor handled: not a set
         before, after = outer_spans(t, b0, b1, i0, i1)
         hole = r["hole"] or outer_hole(before, t[i0:i1 + 1], after, r)
-        s = dict(i0=i0, i1=i1, reps=reps, mount=r["mount"], **set_summary(lift, reps, t[i0:i1 + 1], hole))
+        # closed by the data's end, not by SET_GAP of quiet (find_segments' last, still open)
+        by_end = k == len(segs) - 1 and len(active) - 1 - b1 < gap
+        s = dict(i0=i0, i1=i1, reps=reps, mount=r["mount"],
+                 **set_summary(lift, reps, t[i0:i1 + 1], hole, cut_off(by_end, reps, t[i0 + reps[-1]["end"]], t[-1])))
         s["rest_before"] = s["start_t"] - sets[-1]["end_t"] if sets else None
         sets.append(s)
     return sets

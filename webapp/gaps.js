@@ -55,11 +55,17 @@ export function gapsNear(set, { gaps, epochs, odr = 208, t0, lastT = null, ended
     .sort((x, y) => x.t - y.t);
 }
 
+/** Why a set's loss is uncertain (set.lossDoubt, D47 and D49), in words: the card and session.csv. */
+export function doubtWhy(doubt) {
+  if (!doubt) return "";
+  return doubt === "cut off" ? "the data ended before the set did" : "a gap in the data in or near the set";   // a gap may lie past the reps
+}
+
 /** "data gap 1.2 s at 0:14: reps near it unreliable" (at: from the set's first rep). */
 export function gapText(set) {
   const gaps = set.gaps ?? [];
   const doubt = set.lossDoubt ? "velocity loss uncertain, no stop cue" : "";      // D47
-  if (!gaps.length) return doubt ? `gap in the data in or near the set: ${doubt}` : "";   // it may lie past the reps
+  if (!gaps.length) return doubt ? `${doubtWhy(set.lossDoubt)}: ${doubt}` : "";
   const at = (g) => formatTime(Math.max(0, g.t - set.startT));
   const parts = gaps.map((g) => (g.kind === "restart" ? `pod restarted at ${at(g)}`
     : g.dur === null ? `link lost at ${at(g)}` : `data gap ${g.dur.toFixed(1)} s at ${at(g)}`));

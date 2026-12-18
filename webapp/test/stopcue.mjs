@@ -25,7 +25,8 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { parseRecording } from "../fileio.js";
 import { analyze, magnitude, imuOf, SETTINGS } from "../reps.js";
-import { SessionTracker, dropRackMoves, setSummary, liveReading, stopCue } from "../sets.js";
+import { SessionTracker, dropRackMoves, setSummary, resummarize, closedSetReps, liveReading, stopCue } from "../sets.js";
+import { recordSets, SET_FIELDS } from "../resume.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SQUAT360 = "analysis/data/gym-2026-10-31/session-2026-10-31-141346/bar-squat-2026-10-31-1413-set01.csv";
@@ -251,6 +252,134 @@ for (const [rel, lift] of [[SQUAT360, "squat"], [SET1102_2, "deadlift"]]) {
   }
   check(!live.length, `${path.basename(rel)} live, 16 holes: no cue the intact replay doesn't give (${fmt(lv.cue)})`
     + (live.length ? `; extra: ${live.join(", ")}` : ""));
+}
+
+// ---- 6. the session's end (D49): End tapped, or the link gone at End, at any row ----
+// The tracker closes the open set at finish(), not after SET_GAP of quiet. With no still anchoring a rep, or
+// the data stopping under TRAIL after the last rep's end, the reps ride on unanchored drift and the last may
+// be half a concentric (the third review: the 360 lb squat ended mid rep 3 read 43.2% certain, red at 30
+// and 40%). The rule, wherever the data stops: a set whose loss isn't uncertain is the intact set's reps as
+// far as they go (each starts within 0.3 s of an intact rep's start, MCV within 0.01 m/s, in order).
+console.log("-- the session's end: the data stops at every 47th row");
+{
+  const r0 = await load(SQUAT360);
+  const r = replayHoles(r0, "squat", [[4283, 1e9]], { targets: [], live: false });
+  const s = r.sets[0];
+  check(r.sets.length === 1 && s.lossDoubt === "cut off" && [20, 30, 40, 50].every((tg) => !stopCue(s.velLoss, s.lossDoubt, tg)),
+    `the 360 lb squat ended mid rep 3 (row 4283): ${s?.nReps} reps, ${(s?.velLoss * 100).toFixed(1)}% "${s?.lossDoubt}", red at no target`);
+  // restore and rename re-analyze the set's own samples (app.js), which end where the set's file does: the
+  // session's end isn't in them, so D49 is asked again with how the set was closed (byEnd, dataEndT)
+  const { res, reps } = reanalyze(s, "squat");
+  const again = resummarize(res.lift, reps, s, res);
+  const held = resummarize(res.lift, reps, s, { ...res, hole: true });
+  const old = resummarize(res.lift, reps, { ...s, byEnd: undefined, dataEndT: undefined }, res);   // a record from before D49's fields
+  check(s.byEnd === true && again.lossDoubt === "cut off" && held.lossDoubt === "data gap" && old.lossDoubt === "cut off"
+    && setSummary(res.lift, reps, s.tAbs).lossDoubt === "",
+    `re-analyzed: "${again.lossDoubt}" (a hole found as well: "${held.lossDoubt}"; an older record: "${old.lossDoubt}")`);
+}
+{ // a stored doubt the set's own samples can't show stays, and outranks the end as lossDoubt orders them
+  // (D49 review 12-18): the 11-02 deadlift with 3,400 rows lost 7 s before rep 2, outside the set's samples
+  const r0 = await load(SET1102_2);
+  for (const [holes, what] of [[[[4090, 3400]], "the whole file"], [[[4090, 3400], [8300, 1e9]], "ended 810 rows after the hole"]]) {
+    const s = replayHoles(r0, "deadlift", holes, { targets: [], live: false }).sets.at(-1);
+    const { res, reps } = reanalyze(s, "deadlift");
+    const back = resummarize(res.lift, reps, s, res);
+    const renamed = reanalyze(s, "free");
+    const asFree = renamed.reps.length ? resummarize(renamed.res.lift, renamed.reps, s, renamed.res).lossDoubt : "data gap";
+    check(s.lossDoubt === "data gap" && !res.hole && back.lossDoubt === "data gap" && asFree === "data gap",
+      `${what}: "${s.lossDoubt}" (byEnd ${s.byEnd}), re-analyzed with no hole in its own samples: "${back.lossDoubt}", as free "${asFree}"`);
+  }
+}
+{ // the record the app writes (resume.js SET_FIELDS) keeps how a set was closed: the 10-31 deadlift ended at
+  // row 5752 is certain under deadlift, and renamed to a free lift after a restore it is cut off (26.1%
+  // certain and red at 20% if the record lost byEnd and dataEndT; the whole set as free reads 10.0%)
+  const r0 = await load("analysis/data/gym-2026-10-31/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv");
+  const s = replayHoles(r0, "deadlift", [[5752, 1e9]], { targets: [], live: false }).sets.at(-1);
+  const row = JSON.parse(JSON.stringify(recordSets({ sets: [s], mark: 1 }, SET_FIELDS).sets[0]));
+  const set = { ...row, samples: s.samples, tAbs: s.tAbs };
+  const a = reanalyze(set, "deadlift"), b = reanalyze(set, "free");
+  const back = resummarize(a.res.lift, a.reps, set, a.res), asFree = resummarize(b.res.lift, b.reps, set, b.res);
+  check(s.byEnd && s.lossDoubt === "" && back.lossDoubt === "" && asFree.lossDoubt === "cut off",
+    `the 10-31 deadlift ended at row 5752, stored and restored: "${back.lossDoubt}" ${(back.velLoss * 100).toFixed(1)}%,`
+    + ` renamed to a free lift: "${asFree.lossDoubt}" ${(asFree.velLoss * 100).toFixed(1)}%`);
+}
+// a set re-analyzed the way restore and rename do (app.js analyzeSet): its own samples, one lift profile
+function reanalyze(set, lift) {
+  const sm = set.samples;
+  const res = analyze(sm.map((x) => x.t), magnitude(sm.map((x) => x.ax), sm.map((x) => x.ay), sm.map((x) => x.az)),
+    { ...SETTINGS, LIFT: lift }, imuOf(sm));
+  const used = res.error ? lift : res.lift;
+  return { res: { ...res, lift: used }, reps: res.error ? [] : closedSetReps(res.reps, used) };
+}
+// rep starts and MCVs (t, mcv) as far as they go: within 0.3 s and 0.01 m/s of a run of ref's, in order
+function prefixOf(starts, mcvs, ref) {
+  const k0 = ref.findIndex(([t0]) => Math.abs(t0 - starts[0]) < 0.3);
+  return k0 >= 0 && k0 + starts.length <= ref.length
+    && starts.every((t0, j) => Math.abs(t0 - ref[k0 + j][0]) < 0.3 && Math.abs(mcvs[j] - ref[k0 + j][1]) <= 0.01);
+}
+const PROFILES = ["squat", "bench", "deadlift", "free", "machine"];
+const BIG3 = new Set(["squat", "bench", "deadlift"]);
+const ENDS = [...FILMED,
+  ["analysis/data/gym-2026-10-31/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv", "deadlift"],
+  ["analysis/data/gym-2026-10-31/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv", "free"],
+  ["analysis/data/gym-2026-10-31/session-2026-10-31-144712/bar-machine-2026-10-31-1447-set01-ham-curl.csv", "machine"],
+  ["analysis/data/bar-deadlift-2026-10-23-1857-set01.csv", "deadlift"]];
+for (const [rel, lift] of ENDS) {
+  const r0 = await load(rel);
+  const base = replayHoles(r0, lift, [], { targets: [], live: false }).sets;
+  const ref = base.flatMap((x) => x.reps.map((q) => [x.tAbs[q.start], q.mcv]));
+  let n = 0, certain = 0, doubted = 0, again = 0, againCertain = 0, noRef = 0;
+  const bad = [], badAgain = [], mislabel = [];
+  // the intact set under every profile: what a rename or a restore of a set the end cut off must agree with
+  const refUnder = Object.fromEntries(PROFILES.map((p) => [p, base.flatMap((x) => {
+    const { reps } = reanalyze(x, p);
+    return reps.map((q) => [x.tAbs[q.start], q.mcv]);
+  })]));
+  for (let row = 300; row < r0.t.length; row += 47) {
+    const r = replayHoles(r0, lift, [[row, 1e9]], { targets: [], live: false });
+    n++;
+    for (const x of r.sets) {
+      if (x.lossDoubt) { doubted++; continue; }
+      certain++;
+      const st = x.reps.map((q) => x.tAbs[q.start]);
+      const k0 = ref.findIndex(([t0]) => Math.abs(t0 - st[0]) < 0.3);
+      const ok = k0 >= 0 && k0 + x.reps.length <= ref.length
+        && x.reps.every((q, j) => Math.abs(st[j] - ref[k0 + j][0]) < 0.3 && Math.abs(q.mcv - ref[k0 + j][1]) <= 0.01);
+      if (!ok) bad.push(`row ${row}: ${x.nReps} reps [${x.reps.map((q) => q.mcv.toFixed(3))}] ${(x.velLoss * 100).toFixed(1)}%`);
+    }
+    // every 4th end: each set the end closed, renamed to every profile (its own one is a restore)
+    if (n % 4) continue;
+    for (const x of r.sets.filter((y) => y.byEnd)) {
+      for (const p of PROFILES) {
+        const { res, reps } = reanalyze(x, p);
+        if (!reps.length) continue;
+        again++;
+        const y = resummarize(res.lift, reps, x, res);
+        if (y.lossDoubt) continue;
+        againCertain++;
+        const st = reps.map((q) => x.tAbs[q.start]), what = `row ${row} as ${p}: ${reps.length} reps [${reps.map((q) => q.mcv.toFixed(3))}] ${(y.velLoss * 100).toFixed(1)}%`;
+        if (!refUnder[p].some(([t0]) => Math.abs(t0 - st[0]) < 0.3)) {
+          // the whole set read under p has no such rep (the 11-02 drop deadlift read as a free lift finds
+          // none of its 3): nothing to compare the MCVs with, but each rep must be one the set has. Its MCV
+          // isn't checked: a floor lift under a top-rest profile reads rep 1 at 0.266 against 0.241 as a
+          // deadlift, on turnaround anchors in a window no still closed (D49, not done)
+          noRef++;
+          if (!st.every((t0) => ref.some(([r0]) => Math.abs(r0 - t0) < 0.3))) badAgain.push(`${what}, a rep the set doesn't have`);
+        } else if (!prefixOf(st, reps.map((q) => q.mcv), refUnder[p])) {
+          // a squat renamed to a deadlift name (big 3 to big 3) is mislabelled: every number is off anyway,
+          // and the deadlift profile reads the rack as a bottom, seconds after the last rep (D49, not done)
+          (BIG3.has(lift) && BIG3.has(p) && p !== lift ? mislabel : badAgain).push(what);
+        }
+      }
+    }
+  }
+  check(!bad.length && base.every((x) => !x.lossDoubt), `${path.basename(rel)} [${lift}]: ${n} ends, ${certain} certain sets (the intact`
+    + ` reps as far as they go), ${doubted} uncertain${bad.length ? `; certain but not the intact reps: ${bad.slice(0, 5).join("; ")}` : ""}`);
+  check(again > 0 && !badAgain.length, `${path.basename(rel)} [${lift}]: ${again} re-analyses of sets the end closed (rename, restore), ${againCertain} certain,`
+    + ` each the intact set's reps under that profile (${noRef} with none to compare: real reps)`
+    + `${badAgain.length ? `; not: ${badAgain.length}, ${badAgain.slice(0, 4).join("; ")}` : ""}`);
+  if (mislabel.length) console.log(`info  ${path.basename(rel)} [${lift}]: ${mislabel.length} renamed to another of the big 3, certain, off the`
+    + ` whole set's reading under that name: ${mislabel.slice(0, 4).join("; ")}`);
 }
 
 console.log(`${pass} PASS, ${fail} FAIL`);

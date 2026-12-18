@@ -85,8 +85,17 @@ export function formatTime(sec) {
  * in the samples that could hide a move (analyze()'s hole), or a rep flagged "data gap". A false stop
  * is worse than a missed one (D46): the hole could have moved the best rep or the last, or erased
  * one, and an erased or dropped rep carries no flag, so the analysis says it. */
-export function lossDoubt(reps, hole = false) {
-  return hole || reps.some((r) => r.flags.includes("data gap")) ? "data gap" : "";
+export function lossDoubt(reps, hole = false, cut = false) {
+  if (hole || reps.some((r) => r.flags.includes("data gap"))) return "data gap";
+  return cut ? "cut off" : "";
+}
+
+/** The data ended before the set's end was seen (D49, sets.py cut_off): finish(), not SET_GAP of
+ * quiet, closed it, and no still anchored any rep or the data stopped less than TRAIL after the last
+ * rep's end (lastEndT, dataEndT: session times). */
+export function cutOff(byEnd, reps, lastEndT, dataEndT) {
+  if (!byEnd) return false;
+  return reps.every((r) => r.flags.includes("no end anchor")) || dataEndT - lastEndT < S.TRAIL;
 }
 
 /** A hole outside the analyzed samples that decided where the set begins or ends (D47, sets.py
@@ -103,8 +112,10 @@ export function outerHole(before, tAbs, after, res) {
 }
 
 /** Numbers for the set card and session.csv. tAbs[i] = session time of segment sample i; hole =
- * the analysis found a hole that could hide a move (D47). */
-export function setSummary(lift, reps, tAbs, hole = false) {
+ * the analysis found a hole that could hide a move (D47); cut = the data ended before the set did
+ * (D49); kept: a doubt the set already had, which a re-analysis of its stored samples can't see again
+ * (the spans around them): restore and rename keep it (resummarize). */
+export function setSummary(lift, reps, tAbs, hole = false, cut = false, kept = "") {
   const mcvs = reps.map((r) => r.mcv);
   const best = Math.max(...mcvs), last = mcvs[mcvs.length - 1];
   return {
@@ -112,8 +123,21 @@ export function setSummary(lift, reps, tAbs, hole = false) {
     startT: tAbs[reps[0].start], endT: tAbs[reps[reps.length - 1].end],
     bestMcv: best, lastMcv: last, velLoss: 1 - last / best,
     avgRom: reps.reduce((s, r) => s + r.rom, 0) / reps.length,
-    rpeEst: rpeEstimate(lift, last), lossDoubt: lossDoubt(reps, hole),
+    rpeEst: rpeEstimate(lift, last), lossDoubt: lossDoubt(reps, hole, cut) || kept,
   };
+}
+
+/** A stored set re-analyzed (restore, rename under another lift): new reps from its own samples, which
+ * hold neither the spans around them nor the session's end. D49 is asked again of the new reps with how
+ * the set was closed (byEnd, dataEndT), which the record keeps: under another profile they can lose the
+ * anchor or the trail the old ones had, or gain them. A record from before those fields keeps a stored
+ * "cut off"; any other stored doubt (D47's outer spans) is kept as it was, and a kept "data gap"
+ * outranks the end the same way a hole the tracker saw does (lossDoubt). */
+export function resummarize(lift, reps, set, res) {
+  const known = typeof set.byEnd === "boolean" && Number.isFinite(set.dataEndT);
+  const cut = known ? cutOff(set.byEnd, reps, set.tAbs[reps[reps.length - 1].end], set.dataEndT) : set.lossDoubt === "cut off";
+  const kept = set.lossDoubt && set.lossDoubt !== "cut off" ? set.lossDoubt : "";
+  return setSummary(lift, reps, set.tAbs, res.hole || kept === "data gap", cut, kept);
 }
 
 /**
@@ -213,11 +237,11 @@ export class SessionTracker {
     if (!this.inSegment) this.trim();
   }
 
-  /** End of session: decide the last block and close an open segment. */
+  /** End of session: decide the last block and close an open segment, by the data's end (D49). */
   finish() {
     if (this.block >= 0) this.finishBlock(this.block);
     this.block = Infinity;
-    if (this.inSegment) this.closeSegment();
+    if (this.inSegment) this.closeSegment(true);
   }
 
   finishBlock(b, empty = false) {
@@ -236,7 +260,8 @@ export class SessionTracker {
     }
   }
 
-  closeSegment() {
+  /** byEnd: finish() closed it, not SET_GAP of quiet (D49). */
+  closeSegment(byEnd = false) {
     const from = this.segStart * S.BLOCK - S.LEAD;
     const to = (this.segLast + 1) * S.BLOCK + S.TRAIL;
     const idx = [];
@@ -262,7 +287,9 @@ export class SessionTracker {
     // plates, a bump, the sensor handled: not a set. Its samples go along so the app can keep them (P2)
     if (!reps.length) { this.onDrop({ samples, tAbs, lift, error: res.error ?? null }); return; }
     const hole = res.hole || outerHole(before, tAbs, after, res);
-    const set = { ...setSummary(lift, reps, tAbs, hole), reps, samples, tAbs, analysis: res, index: this.sets.length };
+    const cut = cutOff(byEnd, reps, tAbs[reps[reps.length - 1].end], this.now);
+    // byEnd, dataEndT: how it was closed, stored with it so a re-analysis can ask D49 again (resummarize)
+    const set = { ...setSummary(lift, reps, tAbs, hole, cut), byEnd, dataEndT: this.now, reps, samples, tAbs, analysis: res, index: this.sets.length };
     const prev = this.sets[this.sets.length - 1];
     set.restBefore = prev ? set.startT - prev.endT : null;
     this.sets.push(set);
