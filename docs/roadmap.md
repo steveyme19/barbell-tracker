@@ -110,7 +110,7 @@ Bluetooth to the XIAO (same time as 4.1).
       10-31: D38's firmware guards are written and compiled (the cutoff at boot, the
       IMU-not-found loop, imu_serial off without USB); flash and bench-check them
       (firmware/README.md). 11-01: flashed and bench-checked. 11-03: below 3.50 V on battery
-      every sleep is IMU-off (Quentin's call); compiled, bench-check it (G4).*
+      every sleep IMU-off; reversed 12-18 (the bump wakes it above the cutoff, D38).*
 - [ ] **1.6 (optional) Laser bench test.** TF-Luna on the XIAO, powered from USB 5 V.
       Point it at the floor from known heights (tape measure): noise at a fixed height,
       error vs. height (linearity), black rubber vs. a lighter surface. Gives you real

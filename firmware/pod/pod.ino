@@ -8,8 +8,8 @@
 //     PC has the serial port open, so it can't end a recording or the chip-down calibration face
 //   - low battery: below LOW_BATT_V it sleeps with the IMU off; only USB power or reset wakes it.
 //     Checked at every boot before anything else can sleep it, then every 5 s while awake;
-//     asleep it isn't checked (D38). Below LOW_BATT_WARN_V (the app's battery-low warning) every
-//     sleep on battery is IMU-off too, so a pod left near empty drains about half as fast
+//     asleep it isn't checked (D38). Above the cutoff every sleep keeps the bump wake, however
+//     low the cell (Quentin's call 12-18, reversing 11-03's IMU-off below LOW_BATT_WARN_V)
 //   - charging at 100 mA (FAST_CHARGE) instead of the default 50 mA
 //   - Bluetooth (ble.ino) and USB (usb.ino): the PodLink v1 frames over CRP, docs/ble.md (D45).
 //     Every sample also goes into a 38 s ring, and the phone streams from it and resumes after a
@@ -99,8 +99,7 @@ uint8_t wakeReason = 0;                // INFO: 0 power-on / upload, 1 motion, 2
 uint32_t resetReas = 0;                // RESETREAS at boot (the RESETREAS register)
 uint32_t wakeLatch0 = 0, wakeLatch1 = 0;   // GPIO LATCH at boot: the pins that met their SENSE level
 bool sessionHold = false;              // a phone's STREAM command until STOP: long idle limit, no lid-down
-const float LOW_BATT_WARN_V = 3.50;    // STATUS batt_low below this, on battery power only; every
-                                       // sleep is then IMU-off (goToSleep, D38)
+const float LOW_BATT_WARN_V = 3.50;    // STATUS batt_low below this, on battery power only
 volatile uint32_t lastMotionMs = 0;    // idle timer (the sampler sets it)
 uint32_t lastBattMs = 0;
 float lastBattV = 0;
@@ -390,12 +389,8 @@ void flashDeepPowerDown() {
 // and its wake-up interrupt wakes us. Otherwise the IMU is powered off and only USB power or the
 // reset button wakes the board. reason: STATUS sleep_reason. dryRun (bench command w): everything
 // but System OFF, the phone's side included (a reset follows, which the phone sees as a wake).
-// On battery below LOW_BATT_WARN_V every sleep is IMU-off (D38, 11-03): ~7 uA instead of ~16, so a
-// pod left near empty lasts about twice as long before the protection board trips, at the cost of
-// the bump wake. The phone reads the same test as batt_low in the going_to_sleep STATUS.
 void goToSleep(bool motionWake, const char* why, uint8_t reason, bool dryRun = false) {
-  bool onBattery = !usbPowered();
-  if (onBattery && lastBattV < LOW_BATT_WARN_V) motionWake = false;
+  bool onBattery = !usbPowered();                            // for the plug-in recheck before System OFF
   inPrologue = true;                                         // CTRL and BENCH answer BUSY from here (docs/ble.md 6)
   samplerPark();                                             // sampling stops: head is final, and the
   wdtFeed();                                                 // I2C bus is loop()'s from here on
