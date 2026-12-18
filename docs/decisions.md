@@ -1635,6 +1635,9 @@ in the end rule:
 - Below 150 Hz (the browser's 60 Hz), a hole right after the last rep counts as trail: D47 doesn't
   look for holes there (its rate gate), and the same hole reads the same rep wrong with no End at all.
 - The RPE estimate still reads the last rep's MCV on a cut-off set (a half rep's).
+- History stored before D49 isn't judged again: its records have no `byEnd`, so a restore or a rename
+  keeps the stored doubt, and a set the session's end cut off before today stays certain and in the
+  profile. The set's own samples can't tell (they don't hold the session's end).
 - A squat renamed to a deadlift name (one big-3 lift to another: mislabelled, so every number is off
   anyway) and ended 3 to 5 s after its last rep can read that rep off the whole set's reading under the
   wrong name: the deadlift profile reads the racking as a bottom, which moves the rep before it (10-31

@@ -260,6 +260,8 @@ for (const [rel, lift] of [[SQUAT360, "squat"], [SET1102_2, "deadlift"]]) {
 // be half a concentric (the third review: the 360 lb squat ended mid rep 3 read 43.2% certain, red at 30
 // and 40%). The rule, wherever the data stops: a set whose loss isn't uncertain is the intact set's reps as
 // far as they go (each starts within 0.3 s of an intact rep's start, MCV within 0.01 m/s, in order).
+const PROFILES = ["squat", "bench", "deadlift", "free", "machine"];
+const BIG3 = new Set(["squat", "bench", "deadlift"]);
 console.log("-- the session's end: the data stops at every 47th row");
 {
   const r0 = await load(SQUAT360);
@@ -279,16 +281,23 @@ console.log("-- the session's end: the data stops at every 47th row");
 }
 { // a stored doubt the set's own samples can't show stays, and outranks the end as lossDoubt orders them
   // (D49 review 12-18): the 11-02 deadlift with 3,400 rows lost 7 s before rep 2, outside the set's samples
+  // (a rename to a profile that finds no reps keeps the old reading, app.js changeSetExercise: nothing to check)
   const r0 = await load(SET1102_2);
+  let renames = 0;
   for (const [holes, what] of [[[[4090, 3400]], "the whole file"], [[[4090, 3400], [8300, 1e9]], "ended 810 rows after the hole"]]) {
     const s = replayHoles(r0, "deadlift", holes, { targets: [], live: false }).sets.at(-1);
     const { res, reps } = reanalyze(s, "deadlift");
     const back = resummarize(res.lift, reps, s, res);
-    const renamed = reanalyze(s, "free");
-    const asFree = renamed.reps.length ? resummarize(renamed.res.lift, renamed.reps, s, renamed.res).lossDoubt : "data gap";
-    check(s.lossDoubt === "data gap" && !res.hole && back.lossDoubt === "data gap" && asFree === "data gap",
-      `${what}: "${s.lossDoubt}" (byEnd ${s.byEnd}), re-analyzed with no hole in its own samples: "${back.lossDoubt}", as free "${asFree}"`);
+    const asOther = PROFILES.filter((p) => p !== "deadlift").flatMap((p) => {
+      const x = reanalyze(s, p);
+      return x.reps.length ? [`${p} "${resummarize(x.res.lift, x.reps, s, x.res).lossDoubt}"`] : [];
+    });
+    renames += asOther.length;
+    check(s.lossDoubt === "data gap" && !res.hole && back.lossDoubt === "data gap" && asOther.every((y) => y.endsWith('"data gap"')),
+      `${what}: "${s.lossDoubt}" (byEnd ${s.byEnd}), re-analyzed with no hole in its own samples: "${back.lossDoubt}";`
+      + ` renamed: ${asOther.join(", ") || "no profile finds reps"}`);
   }
+  check(renames > 0, `the renames above ran (${renames})`);
 }
 { // the record the app writes (resume.js SET_FIELDS) keeps how a set was closed: the 10-31 deadlift ended at
   // row 5752 is certain under deadlift, and renamed to a free lift after a restore it is cut off (26.1%
@@ -317,8 +326,6 @@ function prefixOf(starts, mcvs, ref) {
   return k0 >= 0 && k0 + starts.length <= ref.length
     && starts.every((t0, j) => Math.abs(t0 - ref[k0 + j][0]) < 0.3 && Math.abs(mcvs[j] - ref[k0 + j][1]) <= 0.01);
 }
-const PROFILES = ["squat", "bench", "deadlift", "free", "machine"];
-const BIG3 = new Set(["squat", "bench", "deadlift"]);
 const ENDS = [...FILMED,
   ["analysis/data/gym-2026-10-31/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv", "deadlift"],
   ["analysis/data/gym-2026-10-31/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv", "free"],
