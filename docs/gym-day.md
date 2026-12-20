@@ -32,9 +32,12 @@ replayed them on the phone. Nothing on this build has been to a gym.
 - **Home check, the day before** (the first time this APK and this pod run together). Close the
   laptop's Bluetooth tools first: the pod takes one connection and keeps it while a client holds a
   session.
-  1. Pod off USB. Lay it lid-down and still: after about 6 s it should blink **blue 3 times** (a
-     sleep a bump wakes). Red 3 times would mean a sleep a bump won't wake: plug it in.
-  2. Knock it to wake it, then open the app. The pod button should read "Pod: BarPod-...". If it
+  1. Pod off USB, the app closed (the lid-down sleep waits while USB or a session holds the pod).
+     Lay it lid-down and still: after about 6 s it sleeps with **3 blue blinks** (a sleep a bump
+     wakes; the LEDs face the table, so you may only see the glow). Red 3 times would mean a sleep a
+     bump won't wake: plug it in.
+  2. Knock it to wake it (Start finding it in step 3 is the proof the bump wake works on the cell),
+     then open the app. The pod button should read "Pod: BarPod-...". If it
      reads "Connect pod", tap it once. Don't tap it when it already names the pod: a tap switches
      it to "Pod: the nearest one" (that's only for a new pod; a second tap switches back).
   3. **Start session.** No banner should stay up. The big card reads "Ready. Do your first set."
@@ -64,9 +67,9 @@ replayed them on the phone. Nothing on this build has been to a gym.
    20 on a fresh install and keeps whatever was last typed, so it is probably armed. The stop buzz
    is new on a real bar, and its live reading has a known false red: a still that the newest
    samples make can anchor a rep wrongly, so a live pass can read a loss the finished set never
-   reaches (D49's not-done list: a synthetic deadlift read 41.9% live against 20.1% whole; the fix
-   is being written). If you try it anyway, write down when it buzzed and whether the set really
-   slowed that much.
+   reaches (D49's not-done list: a synthetic deadlift read 41.9% live against 20.1% whole). Keep it
+   off until a D50 entry for that fix is in `docs/decisions.md` and that build is on the phone. If
+   you try it anyway, write down when it buzzed and whether the set really slowed that much.
 
 ## Every set
 
@@ -165,17 +168,17 @@ card. So:
   of the outage is gone for good: a set within 15 s of that hole gets a "?" (D47), and a set lifted
   entirely inside it is lost with no card. Ending while the link is down throws away whatever the
   pod hasn't sent yet.
-- "Pod asleep (idle): bump the bar to wake it." (or "(lid-down)", before Start): bump the bar and
-  wait for the banner to clear. Mid-session, then wait another 15 s before the next set: the
-  sleep reads as a gap, and a set that starts within 15 s of it gets a "?". (With a session
-  running the pod only sleeps after 30 min without motion.)
+- "Pod asleep (idle): bump the bar to wake it.": bump the bar and wait for the banner to clear,
+  then another 20 s before the next set: the sleep reads as a gap, and a set that starts within
+  15 s of it gets a "?". (With a session running the pod only sleeps after 30 min without motion.)
 - "Pod asleep (low battery): charge it over USB.": the 3.30 V cutoff. Only USB brings it back (a
   reset just blinks red 3 times and it sleeps again), so run it off the power bank for the rest
   of the session.
 - "Pod asleep (IMU lost): plug in USB or press its reset button.": plug it into the power bank;
   once it streams again you can unplug it (an awake pod runs on). The reset pinhole is under the
   puck (2 M3 screws, the 2.5 mm key). Press once: a double press enters the bootloader, where it
-  won't stream or show in the app (press once more to leave it).
+  won't stream or show in the app. One more press should leave it (the usual for this bootloader,
+  not checked on this pod); if not, it waits for the laptop and `firmware/flash.py`.
 - "Pod battery low: charge it after this session." is only a warning.
 - The app died: bump the pod, reopen the app and tap Resume. Finished sets are already saved; the
   set in progress when it died is lost, so redo it. If it died before the first set closed there

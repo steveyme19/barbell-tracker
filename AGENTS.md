@@ -16,3 +16,11 @@ The short version of how Quentin wants to work, in case you read nothing else:
 - Simple, commented code. Explain the why in a sentence, not a lecture.
 - Claude sessions may be working in this same checkout. Commit only your own files, by path, and
   never stash, reset or switch branches.
+
+Two hardware rules, copied from CLAUDE.md because breaking them can damage the pod:
+
+- XIAO nRF52840 battery: never drive P0.14 HIGH while charging (can damage P0.31). The pod's
+  cell is soldered on (D38), so any USB session can be charging: only `firmware/flash.py`
+  builds go on it.
+- **Flash with `python firmware/flash.py`** (checks the core's P0.14 patch first), see
+  `firmware/README.md`.
