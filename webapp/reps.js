@@ -222,7 +222,11 @@ export function findStillRuns(aRaw, g, fs, S = SETTINGS, stdMax = S.STILL_STD, d
   const n = Math.trunc(S.STILL_WINDOW * fs);
   const { mean, std } = rolling(aRaw, n);
   const N = aRaw.length;
-  const still = (i) => std[i] < stdMax && Math.abs(mean[i] - g) < devMax;
+  // D50: at the data's end a sample isn't judged until its whole window is in (reps.py find_still_runs:
+  // where the data stops on a slow start, the part it has is quiet, a still that more data breaks; the
+  // start keeps its cut windows, the past they miss never arrives)
+  const last = N - 1 - Math.floor((n - 1) / 2);
+  const still = (i) => i <= last && std[i] < stdMax && Math.abs(mean[i] - g) < devMax;
   const runs = [];
   let i = 0;
   while (i < N) {

@@ -51,7 +51,9 @@ const recs = {};
 async function load(rel) {
   if (recs[rel]) return recs[rel];
   const file = path.join(ROOT, rel);
-  if (!existsSync(file)) throw new Error(`missing recording (committed, P2): ${rel}`);
+  if (!existsSync(file)) throw new Error(path.basename(rel).startsWith("fake_")
+    ? `missing fixture (generated: run CLAUDE.md rule 1's make_fake_* lines): ${rel}`
+    : `missing recording (committed, P2): ${rel}`);
   const buf = readFileSync(file);
   return (recs[rel] = await parseRecording(file, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)));
 }
@@ -387,6 +389,48 @@ for (const [rel, lift] of ENDS) {
     + `${badAgain.length ? `; not: ${badAgain.length}, ${badAgain.slice(0, 4).join("; ")}` : ""}`);
   if (mislabel.length) console.log(`info  ${path.basename(rel)} [${lift}]: ${mislabel.length} renamed to another of the big 3, certain, off the`
     + ` whole set's reading under that name: ${mislabel.slice(0, 4).join("; ")}`);
+}
+
+// ---- 7. a still the data's end makes (D50) ----
+// The soft deadlift fixture's data stopping at rows 5330 to 5333 (25.62 to 25.63 s): rep 5's hitch (the
+// bar held 6 cm up at 2 cm/s), the data stopping as the pull starts, read as a 0.34 s still at the very
+// end that the next rows break, because the still test judged the last samples on the part of their
+// window it had. It anchored reps 1 to 4 as an ordinary window: 41.9% certain, red at every target up to
+// 40% at End, and a live pass landing there cued them with no End at all (the intact set's 4 finished
+// reps: 17.9%). Every row around it, live and at End: no cue past the intact set's finished reps, no
+// certain loss over them. parity.mjs pins the rule's width; this is the case it came from.
+console.log("-- a still the data's end makes (D50)");
+{
+  const rel = "analysis/data/fake_motion_deadlift_soft.csv";
+  const soft = await load(rel);
+  const rows = [5328, 5329, 5330, 5331, 5332, 5333, 5334, 5335];
+  // the trap is the fixture's physics (rep 5's pull after the hitch), not its noise: if the generator's
+  // timing moves it, these rows stop testing anything, so say so
+  const truth = JSON.parse(readFileSync(path.join(ROOT, "analysis/data/fake_motion_deadlift_soft_truth.json"), "utf8"));
+  const pull = truth.breaks.find((b) => b.rep === 5 && b.kind === "hitch")?.t_pull;
+  check(pull >= soft.t[rows[0]] - 0.02 && pull <= soft.t[rows.at(-1)] + 0.02,
+    `the soft deadlift's trap is where the rows are: rep 5's pull at ${pull} s, rows ${soft.t[rows[0]].toFixed(3)} to ${soft.t[rows.at(-1)].toFixed(3)} s`);
+  const intact = replayHoles(soft, "deadlift", [], { targets: [], live: false }).sets[0];
+  const bad = [];
+  for (const row of rows) {
+    const tr = new SessionTracker({ liftFor: () => "deadlift", onSet: () => {} });
+    for (let i = 0; i < row; i++) tr.push({ t: soft.t[i], ax: soft.ax[i], ay: soft.ay[i], az: soft.az[i], gx: soft.gx[i], gy: soft.gy[i], gz: soft.gz[i] });
+    const now = tr.now;
+    // the intact set's loss by now: over its reps finished by then (rep 5 is mid-pull at these rows)
+    const done = intact.reps.filter((q) => intact.tAbs[q.end] <= now).map((q) => q.mcv);
+    const cap = done.reduce((m, v, k) => Math.max(m, 1 - v / Math.max(...done.slice(0, k + 1))), 0);
+    const { samples, tAbs, before } = tr.segmentSamples();
+    const res = analyze(samples.map((s) => s.t), magnitude(samples.map((s) => s.ax), samples.map((s) => s.ay),
+      samples.map((s) => s.az)), { ...SETTINGS, LIFT: "deadlift" }, imuOf(samples));
+    const lv = liveReading(res, "deadlift", tAbs, before);
+    const liveCues = [20, 25, 30, 35, 40, 50].filter((tg) => stopCue(lv.velLoss, lv.lossDoubt, tg) && cap * 100 < tg);
+    const s = replayHoles(soft, "deadlift", [[row, 1e9]], { targets: [], live: false }).sets.at(-1);
+    // both halves must have run: no live analysis or no set at End would pass for want of a reading
+    const endBad = res.error || !s || (!s.lossDoubt && s.velLoss > cap + 0.02);
+    if (liveCues.length || endBad) bad.push(`row ${row}: live ${(lv.velLoss * 100).toFixed(1)}% "${lv.lossDoubt}" cues ${liveCues}; End ${s?.nReps} reps ${(s?.velLoss * 100).toFixed(1)}% "${s?.lossDoubt}"`);
+  }
+  check(!bad.length, `${path.basename(rel)} ending at rows ${rows[0]} to ${rows.at(-1)}: no live cue and no certain loss past the intact set's finished reps`
+    + `${bad.length ? `; ${bad.slice(0, 4).join("; ")}` : ""}`);
 }
 
 console.log(`${pass} PASS, ${fail} FAIL`);

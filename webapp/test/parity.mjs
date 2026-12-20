@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { parseRecording } from "../fileio.js";
-import { analyze, magnitude, liftFromName, SETTINGS } from "../reps.js";
+import { analyze, magnitude, liftFromName, SETTINGS, findStillRuns } from "../reps.js";
 import { SessionTracker, formatTime, dropRackMoves, closedSetReps } from "../sets.js";
 import { fitProfile } from "../lv.js";
 import { fitCalibration } from "../calib.js";
@@ -133,6 +133,9 @@ const ENDED = [
   [SET1102_1, "deadlift", 12097, "cut off"],           // a true prefix, but 1.24 s after rep 2: doubted all the same
   [SET1102_1, "deadlift", 12520, ""],                  // the same 2 reps, 3.25 s after: 15.2%, certain
   [SET1102_2, "deadlift", 10531, ""],                  // 2 anchored reps, 9.6 s of trail
+  // D50: the slow start of rep 5's pull read as a still at the very end anchored reps 1 to 4 (41.9%,
+  // intact 20.1%); a still needs its whole window, so the window stays open and the set is cut off
+  ["analysis/data/fake_motion_deadlift_soft.csv", "deadlift", 5331, "cut off"],
 ];
 
 const defaults = [
@@ -368,6 +371,9 @@ for (const [rel, lift, opt] of HOLED) sessions.push([rel, [lift], null, null, { 
 for (const [rel, lift, row, doubt] of ENDED) sessions.push([rel, [lift], null, null, { omit: [[row, 1000000]], doubt }]);
 for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : sessions) {
   const file = path.resolve(ROOT, rel);
+  // a known session end (ENDED) is a check, not an example: a missing file fails it (fake_* are
+  // generated, CLAUDE.md rule 1), where a missing example only skips
+  if (!existsSync(file) && opt && "doubt" in opt) { failures++; console.log(`FAIL session end ${rel}: file not found`); continue; }
   if (!existsSync(file)) { console.log(`skip (not found): ${rel}`); continue; }
   const buf = readFileSync(file);
   const rec0 = await parseRecording(file, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
@@ -729,6 +735,35 @@ for (const means of calCases) {
     (js && py && close(js.bias, py.bias) && close(js.scale, py.scale) && Math.abs(js.residual - py.residual) < 1e-12);
   if (!ok) { failures++; console.log(`FAIL calib\n  JS ${JSON.stringify(js)}\n  Py ${JSON.stringify(py)}`); }
   else console.log(`PASS calib: ${js ? `scale ${js.scale.map((s) => ((s - 1) * 100).toFixed(2) + "%").join(" ")}, bias ${js.bias.map((b) => b.toFixed(2)).join(" ")}` : "no fit (faces missing)"}`);
+}
+
+// ---- the still finder at the data's end (D50) ----
+// A sample whose 0.2 s window runs past the data's last sample isn't judged. Pinned exactly, in both
+// languages, at odd and even windows: 300 moving samples, then q at g. Under the rule the first
+// q with a still is floor(n/2) (the window's back half, in the moving part) + floor((n-1)/2) (the
+// samples not judged at the end) + the shortest run MIN_STILL takes. A clip of any other width, or
+// none (the rule before D50: q0 short by floor((n-1)/2)), moves q0 and fails. The soft deadlift rows
+// above only check that some clip exists (a clip of 4 of the 20 samples passes them).
+{
+  const G = 9.81, FSS = [60, 207.99, 210, 400];
+  const tail = (fs, q) => [...Array.from({ length: 300 }, (_, i) => G + (i % 2 ? 3 : -3)), ...Array(q).fill(G)];
+  const want = FSS.map((fs) => {
+    const n = Math.trunc(SETTINGS.STILL_WINDOW * fs);
+    let m = 1;
+    while (m / fs < SETTINGS.MIN_STILL) m++;
+    return { fs, n, q0: Math.floor(n / 2) + Math.floor((n - 1) / 2) + m };
+  });
+  const js = want.map(({ fs, q0 }) => [q0 - 1, q0].map((q) => findStillRuns(tail(fs, q), G, fs).length));
+  const py = JSON.parse(execFileSync(PYTHON, ["-c", `
+import json, numpy as np, reps
+G = ${G}
+def tail(q): return np.concatenate([G + np.where(np.arange(300) % 2, 3.0, -3.0), np.full(q, G)])
+print(json.dumps([[len(reps.find_still_runs(tail(q), G, fs)) for q in (q0 - 1, q0)] for fs, q0 in ${JSON.stringify(want.map((w) => [w.fs, w.q0]))}]))
+`], { cwd: path.join(ROOT, "analysis"), encoding: "utf8" }));
+  const bad = want.filter((w, k) => JSON.stringify(js[k]) !== "[0,1]" || JSON.stringify(py[k]) !== "[0,1]")
+    .map((w) => `${w.fs} Hz (n ${w.n}, q0 ${w.q0}): JS ${JSON.stringify(js[want.indexOf(w)])} Python ${JSON.stringify(py[want.indexOf(w)])}, want [0,1]`);
+  if (bad.length) { failures++; console.log(`FAIL still width at the data's end (D50):\n  ${bad.join("\n  ")}`); }
+  else console.log(`PASS still width at the data's end (D50): ${want.map((w) => `${w.fs} Hz n ${w.n} q0 ${w.q0}`).join(", ")}, JS and Python`);
 }
 
 process.exit(failures ? 1 : 0);

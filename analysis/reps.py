@@ -246,6 +246,11 @@ def find_still_runs(a_raw, g, fs, std_max=STILL_STD, dev_max=STILL_DEV):
     n = int(STILL_WINDOW * fs)
     mean, std = rolling(a_raw, n)
     still = (std < std_max) & (np.abs(mean - g) < dev_max)
+    # D50: at the data's end a sample isn't judged until its whole window is in. rolling() would judge it
+    # on the part it has, and where the data stops on a slow start (a hitch, the bar just leaving the
+    # floor) that part is quiet: a still that more data breaks. The start keeps its cut windows: the past
+    # they miss never arrives, and the first still is taken as rest anyway.
+    still[len(still) - (n - 1) // 2:] = False
     runs, i = [], 0
     while i < len(still):
         if still[i]:

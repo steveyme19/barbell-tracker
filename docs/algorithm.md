@@ -145,6 +145,17 @@ integrated velocity, so there's no chicken-and-egg problem.
   its whole window is quiet, so detected periods start half a window late and end
   half a window early. Widen them back by half a window. Without this, rep end times
   came out ~0.1 s late.
+- **At the data's end a window is cut short** (D50). The last ~0.1 s of samples have
+  windows that run past the last sample, and a cut window sees only the part before
+  it. Where the data stops on a slow start (a deadlift's hitch, the bar held 6 cm up)
+  that part is quiet, so a still showed up that the next few samples break, and it
+  anchored a 17 s window as an ordinary one: 41.9% certain and red, and live cues, where
+  the reps finished by then had lost 17.9%. So those samples aren't judged until their
+  whole window is in: a still at the end needs ~0.1 s more data to be seen. Live, every
+  pass has the data's end, so this is every set's last anchor, not just End's. A still
+  long enough to count is padded back out to the last sample, so a recording that ends
+  ~0.45 s or more into a rest reads as before. The start keeps its cut windows: the past
+  they miss never arrives, and the first still is taken as the rest anyway.
 - **Hand-held pauses wiggle more than a phone on a table.** The phone version uses a
   0.15 m/s² wiggle limit. The bar will probably allow tighter.
 - **Long sets break the coasting check.** After 10+ s without a pause, drift alone can

@@ -65,11 +65,13 @@ replayed them on the phone. Nothing on this build has been to a gym.
    weight carry over from the last session, so retype the weight before the first set too.
 6. **Stop at loss: clear it** so the field is empty (empty is off; it never shows 0). It starts at
    20 on a fresh install and keeps whatever was last typed, so it is probably armed. The stop buzz
-   is new on a real bar, and its live reading has a known false red: a still that the newest
-   samples make can anchor a rep wrongly, so a live pass can read a loss the finished set never
-   reaches (D49's not-done list: a synthetic deadlift read 41.9% live against 20.1% whole). Keep it
-   off until a D50 entry for that fix is in `docs/decisions.md` and that build is on the phone. If
-   you try it anyway, write down when it buzzed and whether the set really slowed that much.
+   is new on a real bar. Its known false red (a still the newest samples made could anchor a rep
+   wrongly: a synthetic deadlift read 41.9% live against 20.1% whole) is fixed in the code by D50,
+   but not on the phone: the 12-19 build is from before it. And a live reading can still run over
+   the most the set could have reached by then: by 2 to 7 points on the 10-31 sets (the squat cued
+   15% at most 13.0%, the deadlift 10% at most 7.9%), by up to 15 on synthetic ones (D50's "what's
+   left"). Keep it off until a build with D50 is on the phone. If you try it anyway, write down when
+   it buzzed and whether the set really slowed that much.
 
 ## Every set
 

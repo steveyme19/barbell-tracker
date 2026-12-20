@@ -1625,10 +1625,11 @@ in the end rule:
 - A still the data's end makes (the review's one false red that survives, a synthetic fixture):
   `fake_motion_deadlift_soft` ended at rows 5330 to 5333 (4 rows, 19 ms) finds a 0.34 s still at the
   very end, the slow start of rep 5's pull, which the next rows break. It anchors a 17 s window as an
-  ordinary one: 4 reps, 41.9% certain, red at 20 to 40% (intact 20.1%, truth 16.7%), best 0.571 into
+  ordinary one: 4 reps, 41.9% certain, red at 20 to 40% (intact 20.1%, truth 19.0%), best 0.571 into
   the profile. A live pass landing there cues every target with no End at all. The fix belongs in
   the still finder (a still that runs into the last sample isn't one yet until it's long enough),
-  which moves every live anchor: its own decision, scored on parity and stopcue.
+  which moves every live anchor: its own decision, scored on parity and stopcue. Done: D50 (the
+  still finder doesn't judge a sample whose window runs past the data's end).
 - A floor lift read under a top-rest profile (a blank name, or a name with no squat, bench or
   deadlift in it): reps flagged only "turnaround anchors" in a window no still closed count as
   anchored. The 11-02 drop deadlift ended just after rep 1 reads one rep at 0.266 as a free lift,
@@ -1650,6 +1651,116 @@ in the end rule:
   the one the live reading gave too, not a number the cut makes up (it can sit above the whole set's,
   15.2% against 11.9% on the 11-02 deadlift, whose rep 3 beat rep 2). The card says "link lost";
   whether reps went unseen isn't marked.
+
+**D50 (2026-12-20): at the data's end a still needs its whole window**
+
+D49's review left one false red standing, and it wasn't the end rule's. `fake_motion_deadlift_soft`
+ended at rows 5330 to 5333 (25.62 s) read 4 reps and 41.9%, certain: red at every target up to 40%
+(25 to 40% wrongly: those 4 reps lost 17.9% intact, truth 16.8%; the whole set 20.1%, truth 19.0%),
+best 0.571 into the profile. A live pass landing there cued the same targets with no End at all.
+
+**Why.** The still finder judges each sample on a 0.2 s window centred on it (`rolling()`). At the
+data's end the last ~0.1 s of samples have windows that run past the last sample, and the mean and
+spread are taken over the part they have: the half before. There the data stops on rep 5's hitch (the
+bar held 6 cm up at 2 cm/s, the pull starting at 25.63 s): that half is quiet, so a 0.34 s still
+showed up that the next few samples break. With the last anchor 17 s back, the coast test (the speed
+change either side of it) can't see past the data's end either, so it passed, and the still anchored
+reps 1 to 4 as an ordinary window. Live, every pass has the data's end, so this is every set's last
+anchor, not just End's.
+
+**The rule.** At the data's end a sample whose window runs past the last sample isn't judged yet: it
+isn't still. `reps.py` `find_still_runs` (`still[len(still) - (n - 1) // 2:] = False`), `reps.js`
+`findStillRuns` (`i <= N - 1 - floor((n - 1) / 2)`), the same split as pandas' centred window (checked
+for odd and even window lengths). It only ever removes the last still, and only one judged shorter than
+`MIN_STILL` plus those ~0.1 s (a padded span under ~0.45 s at 208 Hz): a longer one is padded back out
+to the last sample and comes out the same, sample for sample. So a recording that ends ~0.45 s or more
+into a rest reads as before (no whole reading of the 63 below changed). The start keeps its cut
+windows: the past they miss never arrives, and the first still is taken as the rest anyway.
+
+**How it was chosen.** Every row from row 50 of 63 recordings as the data's last, live (3 pass phases)
+and at End: the real gym and phone sets, every calibrated bench and deadlift guard fixture (not their
+`_raw` twins), the squat and deadlift motion fixtures, and the three session fixtures (67,000 to
+173,000 rows) every 25th row. 475,374 ends. The scorer's truth is each recording's own whole reading.
+Against the code before (1,020 wrong certain ends, 2,836 false live readings giving 8,890 cues):
+- the rule: 939 and 2,793 (8,484 cues), no whole reading changed. The real gain is the soft deadlift's
+  4 ends and 4 readings (16 cues), and 77 of `fake_deadlift`'s ends; the grinder bench's 39 readings
+  (390 cues) only look like a gain, because its whole reading is wrong (below);
+- the rule, and a short still whose coast test runs past the data's end isn't judged yet either: 822
+  and 2,163 (2,184 cues). But it changed two whole readings, the grinder bench's toward the truth (4
+  reps and 0% to 5 reps, "cut off"), which moved the scorer's own truth, so most of its live gain is
+  that; 40 more wrong ends on the paused touch-and-go bench; cues up to 3 s later in every phase. A
+  version that spares a still running to the last sample changed the same two readings: the grinder's
+  still that matters ends 0.09 s before its set's samples do, so the rule can't be kept to the end;
+- a still under 0.5 s that runs to the data's end dropped: 908 and 2,771 (8,264), no whole reading
+  changed, cues later on more files (73).
+
+**What it costs.** Measured by the review over 50 pass phases: 635 of 14,614 first cues later, none
+added. 581 by one 0.5 s pass. 24 by 1.5 s, all on the 10-16 1844 phone set at 10 to 20% (8 phases of
+50; 2 phases cue 1.0 s earlier there): a short-lived window mid-rep now open 0.17 s instead of 0.23 s.
+22 by 2.5 s, `fake_deadlift`'s 30 and 35%: a still in the middle of rep 6 now read from 15.01 s instead
+of 14.90 s, to 15.38 s either way (a reading under the set's, between two passes). 2 by 5.0 s and 8
+lost: the soft deadlift's false cues, gone, its real 20% coming at rep 6. With a 1 s pass, 307 moved,
+the most 3.0 s. At End, for the ~0.1 s after a set's last still would have appeared:
+- 225 ends that read certain now read as they did before that still (163 on 7 real recordings: the
+  10-17 lat raise 61.1% certain to 66.6% "cut off"), "cut off" where that still was the only anchor;
+- 743 ends that read the last rep "cut off" now read certain without it, and 85 that read it certain
+  now read certain without it: D49's gap below, open ~0.1 s longer per rep (the 10-23 deadlift's red
+  at 10% is gone for 20 rows; the 10-16 1844 phone set reads 4 reps and 60% for 4 rows, its whole set
+  0%, which it read for the rows before those already).
+- A still the data's end makes also moves the mount estimate (D40's attitude, from the stills) when a
+  cut ends inside a still; parity's cut-partway checks hold JS to Python there, not to the old value.
+
+**What's left (each traced).**
+- The 939 wrong ends: none reads a certain loss more than 2 points over the intact reps it holds (on
+  the five files with wrong ends; a file whose ends are all the intact reps can't). They are the
+  intact reps with MCVs past the scorer's 0.01 (`fake_deadlift`, the paused touch-and-go bench, the 60
+  Hz browser squat) or other reps (a 10-16 phone set). `fake_deadlift`'s 153 are the coast below: 35.6%
+  where those reps' intact loss is 47.8%.
+- The false live readings: a window no still has closed since its first, its reps on drift. At most
+  what the set could have reached by then (counting a rep in progress): the 10-31 1410 squat cues 15%
+  at 13.0% (107 rows), the 10-31 1428 deadlift 10% at 7.9% (8), the bouncing bench 10% at 6.7%
+  (1,533), the paused bench 45 and 50% at 40.2% (21), a 10-16 phone set 45% at 40.5% (494). There
+  before D50, not the data's end.
+- The grinder bench's 630 aren't false: see the first item below.
+
+**Found on the way, not done.**
+- **The grinder bench reads 4 reps and 0%, certain; the truth is 5 and 60%** (`demos/bench_jcurve.py`:
+  the last rep a 2.5 s press at 0.16 m/s). Two causes. The tracker cuts the set: a smooth grind changes
+  its acceleration too slowly for a block's spread to pass `ACTIVE_STD`, so the set ends `TRAIL` after
+  its last active block (11.00 to 11.25 s, in the descent), at 13.25 s, before the rep does (14.0 s).
+  And in what's left, the grind's steady middle (12.24 to 13.16 s) ends 0.09 s before the samples do
+  and passes the coast test as a rest (next item), so the set reads certain instead of "cut off". The
+  live reading has it right (60%). `parity.mjs` checks the file with `analyze()` (5 reps), not through
+  the tracker, so nothing caught it.
+- **A coast at the data's end.** A short still with an old anchor whose coast look runs past the
+  data's end is judged on the part it has, and a slow, steady stretch there passes as a rest (the rule
+  can't see it: its window is whole). Cases: `fake_deadlift`'s 153 ends (a 0.45 s still at 14.56 to
+  15.01 s inside rep 6) and the grinder's closed set. Waiting for the look changes whole readings
+  (above); waiting in live passes only would need a mode through `analyze()` in both languages.
+- **D49's gap: End drops a finished last rep no still has anchored yet.** `closedSetReps` keeps the
+  anchored reps and `cutOff` measures `TRAIL` from the last one kept, so the set reads certain over the
+  reps before it. A true prefix, but it can be red where the set isn't (the 1844 set above). The fix:
+  for a set closed by End, doubt when the analysis has a rep after the last one kept (`sets.py` first).
+- **An anchored rack bump drops the whole set at End.** `closedSetReps` picks the anchored reps before
+  dropping rack moves, so on a no-pause set a short bump a still anchored is the only "anchored" rep,
+  the rack filter removes it, and nothing is left: End from 7.5 s to 20.7 s into `fake_session_squat`'s
+  first set gives no card (217 of 895 mid-set Ends there; none on the real squats). Drop rack moves first.
+- **A session that starts mid-set.** A tracker's first segment without its 2 s `LEAD` can read a
+  certain, overstated loss and cue (114 of 6,671 start rows on 11 real recordings, a random start row);
+  nothing flags a start the session cut off, the mirror of D49.
+
+**Tests.**
+- `parity.mjs`: the rule's width, exactly, in both languages, at 60, 208, 210 and 400 Hz (windows of
+  12, 41, 42 and 80 samples): 300 moving samples then a still, which must appear at one more sample and
+  not before. It fails on the code before D50 in each language, a clip of 4 samples, and `floor(n / 2)`
+  for `floor((n - 1) / 2)` (at the even windows). And the soft deadlift ended at row 5331 is "cut off",
+  JS against Python; a missing fixture there fails instead of skipping.
+- `stopcue.mjs` section 7: the soft deadlift ended at each row from 5328 to 5335, live and at End: no
+  cue past the intact set's finished reps, no certain loss over them, and both halves must have run.
+  It checks the trap is still there (rep 5's pull, from the fixture's truth file, inside those rows).
+- Removing the JS line fails both (stopcue reads 41.9% again; parity fails that row and 4 files cut
+  off partway, the mount JS against Python). Removing the Python line fails the width pin and the same
+  4 files, and `sets.py` alone reads the row certain at [0.571, 0.370, 0.569, 0.332].
 
 ## Proposed (say yes or no)
 
