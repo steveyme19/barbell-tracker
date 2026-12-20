@@ -1284,13 +1284,16 @@ open the pod, and its registers are discoverable rather than a frozen table.
   - *Refuted and dropped:* a bound on a WinRT write that never completes (a fault nobody has
     seen, on a bench-checked path), and two others.
 - **Still to run on hardware:**
-  - first, after the cleanup pass: ble_check.py, log_ble.py on both links, pod_browser.mjs and
+  - first, after the cleanup pass: log_ble.py on both links, pod_browser.mjs and
     pod_reconnect.mjs, then podlink_check.mjs and pod_session_check.mjs with the rebuilt APK;
   - the plugin's give-up on the Pixel: a connect with no HELLO must free the pod within about 6 s;
   - the Web watchdog in Chrome on Android with Bluetooth switched off mid-stream;
   - the pkt_seq wrap: a soak past about 77 min, the pod on USB power so it can't idle-sleep;
-  - fw_build 11's idle-link drop: flash, then a connect with no HELLO must be dropped at about 30 s;
   - D26's wake threshold against gentle pickups.
+- **Run 12-19** (3b9f018 flashed with flash.py, fw_build 11, the pod on USB): a laptop connect with
+  no HELLO was dropped 27.9 s after bleak's connect returned (the pod's clock starts at its own
+  connect event, before service discovery); `ble_check.py` all PASS (15 s stream at 210.41 Hz, no
+  gaps, reconnect and resume, STOP), FW_BUILD 11 in INFO.
 - **Simulator gaps** (the firmware follows ble.md here):
   - the simulator models the sleep prologue on Bluetooth only;
   - a HELLO right behind a USB BYE in the same pass stays in CRP on the pod but is lost in the
