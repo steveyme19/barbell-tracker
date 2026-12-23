@@ -562,14 +562,15 @@ def card_stills(t, a_raw):
     t = t - t[0]
     fs = 1 / np.median(np.diff(t))
     g = np.median(a_raw[t < 0.3])
-    runs = R.find_still_runs(a_raw, g, fs)
+    oe = i1 == len(tt) - 1                              # the segment runs to the data's end (sets.find_sets)
+    runs = R.find_still_runs(a_raw, g, fs, open_end=oe)
     g = np.mean(np.concatenate([a_raw[s:e + 1] for s, e in runs]))
-    runs = R.find_still_runs(a_raw, g, fs)
+    runs = R.find_still_runs(a_raw, g, fs, open_end=oe)
     std_max, dev_max, noise = R.still_limits(a_raw, fs, runs)
     if std_max < R.STILL_STD or dev_max < R.STILL_DEV:
-        runs = R.find_still_runs(a_raw, g, fs, std_max, dev_max)
+        runs = R.find_still_runs(a_raw, g, fs, std_max, dev_max, oe)
         g = np.mean(np.concatenate([a_raw[s:e + 1] for s, e in runs]))
-        runs = R.find_still_runs(a_raw, g, fs, std_max, dev_max)
+        runs = R.find_still_runs(a_raw, g, fs, std_max, dev_max, oe)
     runs = R.confirm_still_runs(a_raw - g, t, fs, runs)
     return dict(runs=[[round(float(t[s]) + t0, 3), round(float(t[e]) + t0, 3)] for s, e in runs], noise=float(noise),
                 std_max=float(std_max), dev_max=float(dev_max), g=float(g), segment=[round(t0, 3), round(t0 + float(t[-1]), 3)],

@@ -195,9 +195,13 @@ card. So:
 
 **End session after the last set's double buzz, with no link banner up, and before you take the pod
 off.** Ending any time before that buzz can cut the set off: its loss may get a "?" and stay out of
-the profile (D49), or its last rep may simply be missing with no mark (your paper count catches
-that). Taking the pod off first and then ending can close the handling as one more segment, usually
-just a `drop-*.csv`, sometimes a stray card with a "?" that isn't a real set. If no double buzz comes
+the profile (D49), or its last rep may simply be missing (your paper count catches that). On a build
+with D51 a "?" marks most of those, but not a deadlift rep the app hasn't found yet: with hands on
+the bar between reps it finds the last one only once the bar is back on the floor (about 2 s after the
+lockout on a slow lowering). Taking the pod off first
+and then ending can close the handling as one more segment, usually just a `drop-*.csv`, sometimes a
+stray card with a "?" that isn't a real set. Before the buzz it can also give the real last set a "?"
+(D51: the pod lifted and laid down can read like one more rep; the reps stay right). If no double buzz comes
 within about 20 s of the bar going still, the segment closed with no reps: note it and End. Bring the
 phone back to the laptop; the session folder is
 `/sdcard/Documents/BarTracker/session-<stamp>/` (set CSVs, `drop-*.csv`, `session.csv`,

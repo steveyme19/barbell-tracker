@@ -15,6 +15,7 @@ import path from "node:path";
 import { parseRecording } from "../fileio.js";
 import { analyze, magnitude, liftFromName, SETTINGS, findStillRuns } from "../reps.js";
 import { SessionTracker, formatTime, dropRackMoves, closedSetReps } from "../sets.js";
+import { recordSets, SET_FIELDS, endsAtDataEnd } from "../resume.js";
 import { fitProfile } from "../lv.js";
 import { fitCalibration } from "../calib.js";
 
@@ -132,10 +133,15 @@ const ENDED = [
   [`${G1031}/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv`, "deadlift", 2838, ""],          // 2.210 s
   [SET1102_1, "deadlift", 12097, "cut off"],           // a true prefix, but 1.24 s after rep 2: doubted all the same
   [SET1102_1, "deadlift", 12520, ""],                  // the same 2 reps, 3.25 s after: 15.2%, certain
-  [SET1102_2, "deadlift", 10531, ""],                  // 2 anchored reps, 9.6 s of trail
+  // rep 3, the set's slowest (0.146), locked out at 49.00 s, 1 s before the end, no still yet: until D51 certain,
+  // 2 reps 15.6% (3 reps intact, 39.5%)
+  [SET1102_2, "deadlift", 10531, "cut off"],
   // D50: the slow start of rep 5's pull read as a still at the very end anchored reps 1 to 4 (41.9%,
   // intact 20.1%); a still needs its whole window, so the window stays open and the set is cut off
   ["analysis/data/fake_motion_deadlift_soft.csv", "deadlift", 5331, "cut off"],
+  // D51: a rep no still has anchored yet, dropped from the set, left it certain over the reps before it. The
+  // 1844 phone set 0.5 s after rep 5's lockout (27.86 s) read 4 reps and 60%, the whole set 0% (rep 5 its best)
+  ["analysis/data/bar-2026-10-16-1844.csv", "phone", 1700, "cut off"],
 ];
 
 const defaults = [
@@ -297,8 +303,11 @@ const sessions = [
   ["analysis/data/fake_session_joined.csv", ["squat", "phone"]],
   ["analysis/data/fake_session_joined.csv", ["free"]],        // hand-held moves: the gyro says free (D21)
   ["analysis/data/bar-machine-2026-10-17-1334-set01-lat-raise.csv", ["free"]],   // the gyro says machine (D21)
-  // the phone picked up off the bar 4 s after the last rerack, End tapped while it moves (D31)
-  ["analysis/data/fake_session_squat_handled.csv", ["squat"], [5, 5, 5, 5], Array(4).fill(FAKE_SESSION_MCV)],
+  // the phone picked up off the bar 4 s after the last rerack, End tapped while it moves (D31). Set 4 is cut off
+  // since D51: the data ends in a motion half a rep high or more that no still has anchored, which D51 can't tell
+  // from a rep 6 (until D51 certain, 28.8%)
+  ["analysis/data/fake_session_squat_handled.csv", ["squat"], [5, 5, 5, 5], Array(4).fill(FAKE_SESSION_MCV),
+    { doubt: ["", "", "", "cut off"] }],
   // the real pod, hand reps, then the pod handled before the set closed: a 2 m "rep 6" (D31)
   ["analysis/data/bar-deadlift-2026-10-23-1857-set01.csv", ["deadlift"], [5]],
   // 2026-10-31 at the gym (D40). Truth: the video, each rep's plate height synced to the pod (r 0.999,
@@ -348,7 +357,10 @@ for (const [name, seed, tol, mean, rom] of BENCH_GUARDS) {
   for (const sensor of ["raw", "cal"]) {
     const rel = `analysis/data/fake_bench_${name}_s${seed}_${sensor}.csv`;
     const reps = guardReps(rel, "make_fake_bench.py");
-    if (reps) sessions.push([rel, ["bench"], [reps.length], [reps.map((r) => r.mcv)], { tol, mean, rom, roms: [reps.map((r) => r.rom)] }]);
+    // the pod lifted off the sleeve and laid on the bench 1 s before the end: raw, that rest isn't a still (D20, D43
+    // Open), so it drifts into a 0.57 m/s "rep" no still anchors and the set is cut off (D51); calibrated it's a still
+    const doubt = name === "pod_lift_10s" && sensor === "raw" ? "cut off" : undefined;
+    if (reps) sessions.push([rel, ["bench"], [reps.length], [reps.map((r) => r.mcv)], { tol, mean, rom, roms: [reps.map((r) => r.rom)], doubt }]);
   }
 }
 // make_fake_deadlift.py's guards (DEADLIFT_GUARDS), each sensor its own row, against each file's own _truth.json
@@ -417,8 +429,10 @@ for (const [rel, lifts, expect, truth, opt] of process.argv.length > 2 ? [] : se
   if (rel.endsWith("fake_session_squat.csv") && lifts[0] === "squat" && drops.length !== 1) {
     problems.push(`known answer: 1 no-rep rack walk dropped with its samples, got ${drops.length}`);
   }
-  if (opt?.doubt !== undefined && (js.length !== 1 || js[0].lossDoubt !== opt.doubt)) {
-    problems.push(`known answer: one set, loss doubt "${opt.doubt}", got ${js.length} sets [${js.map((s) => `"${s.lossDoubt}"`)}]`);
+  // a known doubt: one string for a one-set file, a list (a doubt per set) for a session
+  const want = opt?.doubt === undefined ? null : [].concat(opt.doubt);
+  if (want && JSON.stringify(js.map((s) => s.lossDoubt)) !== JSON.stringify(want)) {
+    problems.push(`known answer: loss doubt [${want.map((d) => `"${d}"`)}], got ${js.length} sets [${js.map((s) => `"${s.lossDoubt}"`)}]`);
   }
   // every whole recording here ends after its sets' stills and trails: nothing makes a loss uncertain (D47, D49)
   if (opt?.doubt === undefined && js.some((s) => s.lossDoubt)) {
@@ -743,7 +757,9 @@ for (const means of calCases) {
 // q with a still is floor(n/2) (the window's back half, in the moving part) + floor((n-1)/2) (the
 // samples not judged at the end) + the shortest run MIN_STILL takes. A clip of any other width, or
 // none (the rule before D50: q0 short by floor((n-1)/2)), moves q0 and fails. The soft deadlift rows
-// above only check that some clip exists (a clip of 4 of the 20 samples passes them).
+// above only check that some clip exists (a clip of 4 of the 20 samples passes them). Where the samples
+// don't stop at the data's end (openEnd false: a set closed by quiet, the tracker's cut) there is no clip,
+// as before D50: q0 is floor(n/2) + MIN_STILL's run, pinned the same way.
 {
   const G = 9.81, FSS = [60, 207.99, 210, 400];
   const tail = (fs, q) => [...Array.from({ length: 300 }, (_, i) => G + (i % 2 ? 3 : -3)), ...Array(q).fill(G)];
@@ -751,19 +767,117 @@ for (const means of calCases) {
     const n = Math.trunc(SETTINGS.STILL_WINDOW * fs);
     let m = 1;
     while (m / fs < SETTINGS.MIN_STILL) m++;
-    return { fs, n, q0: Math.floor(n / 2) + Math.floor((n - 1) / 2) + m };
+    return { fs, n, q0: Math.floor(n / 2) + Math.floor((n - 1) / 2) + m, q0cut: Math.floor(n / 2) + m };
   });
-  const js = want.map(({ fs, q0 }) => [q0 - 1, q0].map((q) => findStillRuns(tail(fs, q), G, fs).length));
+  const S0 = SETTINGS;
+  const js = want.map(({ fs, q0, q0cut }) => [...[q0 - 1, q0].map((q) => findStillRuns(tail(fs, q), G, fs).length),
+    ...[q0cut - 1, q0cut].map((q) => findStillRuns(tail(fs, q), G, fs, S0, S0.STILL_STD, S0.STILL_DEV, false).length)]);
   const py = JSON.parse(execFileSync(PYTHON, ["-c", `
 import json, numpy as np, reps
 G = ${G}
 def tail(q): return np.concatenate([G + np.where(np.arange(300) % 2, 3.0, -3.0), np.full(q, G)])
-print(json.dumps([[len(reps.find_still_runs(tail(q), G, fs)) for q in (q0 - 1, q0)] for fs, q0 in ${JSON.stringify(want.map((w) => [w.fs, w.q0]))}]))
+print(json.dumps([[len(reps.find_still_runs(tail(q), G, fs)) for q in (q0 - 1, q0)]
+                  + [len(reps.find_still_runs(tail(q), G, fs, open_end=False)) for q in (q1 - 1, q1)]
+                  for fs, q0, q1 in ${JSON.stringify(want.map((w) => [w.fs, w.q0, w.q0cut]))}]))
 `], { cwd: path.join(ROOT, "analysis"), encoding: "utf8" }));
-  const bad = want.filter((w, k) => JSON.stringify(js[k]) !== "[0,1]" || JSON.stringify(py[k]) !== "[0,1]")
-    .map((w) => `${w.fs} Hz (n ${w.n}, q0 ${w.q0}): JS ${JSON.stringify(js[want.indexOf(w)])} Python ${JSON.stringify(py[want.indexOf(w)])}, want [0,1]`);
+  const bad = want.filter((w, k) => JSON.stringify(js[k]) !== "[0,1,0,1]" || JSON.stringify(py[k]) !== "[0,1,0,1]")
+    .map((w) => `${w.fs} Hz (n ${w.n}, q0 ${w.q0}, cut ${w.q0cut}): JS ${JSON.stringify(js[want.indexOf(w)])} Python ${JSON.stringify(py[want.indexOf(w)])}, want [0,1,0,1]`);
   if (bad.length) { failures++; console.log(`FAIL still width at the data's end (D50):\n  ${bad.join("\n  ")}`); }
-  else console.log(`PASS still width at the data's end (D50): ${want.map((w) => `${w.fs} Hz n ${w.n} q0 ${w.q0}`).join(", ")}, JS and Python`);
+  else console.log(`PASS still width at the data's end (D50): ${want.map((w) => `${w.fs} Hz n ${w.n} q0 ${w.q0} (cut by the tracker ${w.q0cut})`).join(", ")}, JS and Python`);
+}
+
+// ---- the clip at a set closed by quiet (D50 follow-up, 12-21) ----
+// D50 clipped wherever analyze()'s samples stopped, the TRAIL cut of a set closed by 15 s of quiet too, where
+// the samples past the cut exist (the wrapper session's review): a stack set whose rest starts with hand fidget
+// under ACTIVE_STD and then goes dead still kept only 0.2 to 0.3 s of judged still before the cut, which the
+// clip took, and rep 5 lost its anchor and the set (5 reps, 32.6% to 4, 21.1%, certain). The tracker and
+// find_sets clip only a segment that runs to the data's end. Python builds the set (the review's trail.py:
+// 5 reps, 381 samples of fidget, mid-way in the band where only the clip drops rep 5, 374 to 387), both run
+// it as a session; the known answer is the set's 5 reps. The trap is checked: on the closed set's own samples
+// analyze() with the clip keeps 4 of them, without it 5.
+{
+  const out = JSON.parse(execFileSync(PYTHON, ["-c", `
+import json, numpy as np, sets as S
+FS, G, ROM = 208.0, 9.81, 0.5
+def ease(n):
+    u = np.arange(n) / n
+    return 0.5 - 0.5 * np.cos(np.pi * u)
+rng = np.random.default_rng(1)
+z = [np.zeros(int(3 * FS))]
+for v in (0.60, 0.56, 0.52, 0.47, 0.40):
+    n = int(ROM / v * FS); u = np.arange(n) / n; vv = np.sin(np.pi * u)
+    x = np.concatenate([[0.0], np.cumsum(vv)[:-1]])
+    z += [ROM * x / (x[-1] + vv[-1]), np.full(int(0.4 * FS), ROM), ROM * (1 - ease(int(1.0 * FS))), np.zeros(int(2.6 * FS))]
+z = z[:-1] + [np.zeros(381), np.zeros(int(25 * FS))]
+z = np.concatenate(z); t = np.arange(len(z)) / FS
+a = G + np.gradient(np.gradient(z, t), t) + 0.02 * rng.standard_normal(len(t))
+k0 = len(z) - int(25 * FS) - 381
+a[k0:k0 + 381] += 0.125 * np.random.default_rng(101).standard_normal(381)
+acc = np.c_[np.zeros_like(a), np.zeros_like(a), a]
+sets = S.find_sets(t, a, ["machine"], acc, np.zeros_like(acc))
+print(json.dumps(dict(t=t.tolist(), a=a.tolist(), sets=[dict(n=s["n_reps"], loss=s["vel_loss"], doubt=s["loss_doubt"],
+    mcv=[float(r["mcv"]) for r in s["reps"]]) for s in sets])))
+`], { cwd: path.join(ROOT, "analysis"), encoding: "utf8", maxBuffer: 1 << 26 }));
+  const tr = new SessionTracker({ liftFor: () => "machine" });
+  out.t.forEach((t, i) => tr.push({ t, ax: 0, ay: 0, az: out.a[i], gx: 0, gy: 0, gz: 0 }));
+  tr.finish();
+  const js = tr.sets, py = out.sets, x = js[0];
+  // closed reps on a set's own samples, with the clip or without
+  const closed = (openEnd, set = x) => {
+    const sm = set?.samples ?? [];
+    const r = analyze(sm.map((q) => q.t), magnitude(sm.map((q) => q.ax), sm.map((q) => q.ay), sm.map((q) => q.az)),
+      { ...SETTINGS, LIFT: "machine" }, null, openEnd);
+    return r.error ? -1 : closedSetReps(r.reps, r.lift).length;
+  };
+  const problems = [];
+  if (js.length !== 1 || py.length !== 1) problems.push(`sets: JS ${js.length}, Python ${py.length}, want 1`);
+  else {
+    if (x.nReps !== 5 || py[0].n !== 5) problems.push(`reps: JS ${x.nReps}, Python ${py[0].n}, want 5`);
+    if (x.lossDoubt !== "" || py[0].doubt !== "") problems.push(`doubt: JS "${x.lossDoubt}", Python "${py[0].doubt}", want none`);
+    if (Math.abs(x.velLoss - py[0].loss) > 0.005 || x.reps.some((q, j) => Math.abs(q.mcv - (py[0].mcv[j] ?? 9)) > 0.005))
+      problems.push(`MCVs: JS [${x.reps.map((q) => q.mcv.toFixed(3))}], Python [${py[0].mcv.map((v) => v.toFixed(3))}]`);
+    if (x.byEnd || closed(true) !== 4 || closed(false) !== 5) problems.push(`the trap: byEnd ${x.byEnd}, closed reps with the clip ${closed(true)} (want 4), without ${closed(false)} (want 5)`);
+  }
+  if (problems.length) { failures++; console.log(`FAIL a set closed by quiet keeps its trail still (D50 follow-up):\n  ${problems.join("\n  ")}`); }
+  else console.log(`PASS a set closed by quiet keeps its trail still (D50 follow-up): 5 reps ${(x.velLoss * 100).toFixed(1)}% certain, JS and Python; the clip there would keep 4`);
+
+  // The same set two more ways (the D51 review, 12-23). A link dropout from its trail cut's last sample, 20 s,
+  // then the stream back: closed by quiet too, though the tracker closed it before buffering the sample after
+  // the hole, which looked like the data's end (4 reps for Python's 5). The hole takes one sample: a longer one
+  // takes the short trail still itself, and both read 4 (0.05 s here, 0.15 s in the review's own set). End 3 s past the cut, before
+  // SET_GAP: samples past the cut, so no clip, and its record says so (resume.js endsAtDataEnd false). Each must
+  // still hold the trap (the clip on its own samples keeps 4).
+  const cutT = x?.tAbs.at(-1) ?? 0;
+  const pyRun = (tt, aa) => JSON.parse(execFileSync(PYTHON, ["-c", `
+import json, sys, numpy as np, sets as S
+d = json.load(sys.stdin); t = np.array(d["t"]); a = np.array(d["a"])
+acc = np.c_[np.zeros_like(a), np.zeros_like(a), a]
+print(json.dumps([dict(n=s["n_reps"], loss=s["vel_loss"], doubt=s["loss_doubt"], mcv=[float(r["mcv"]) for r in s["reps"]])
+    for s in S.find_sets(t, a, ["machine"], acc, np.zeros_like(acc))]))
+`], { cwd: path.join(ROOT, "analysis"), encoding: "utf8", input: JSON.stringify({ t: tt, a: aa }), maxBuffer: 1 << 26 }));
+  for (const [what, keep, wantEnd] of [
+    ["a dropout from its trail cut's last sample, 20 s", (t) => t < cutT || t >= cutT + 20, false],
+    ["End 3 s past its trail cut", (t) => t <= cutT + 3, true]]) {
+    const ii = out.t.flatMap((t, i) => (keep(t) ? [i] : []));
+    const tt = ii.map((i) => out.t[i]), aa = ii.map((i) => out.a[i]);
+    const q = new SessionTracker({ liftFor: () => "machine" });
+    tt.forEach((t, i) => q.push({ t, ax: 0, ay: 0, az: aa[i], gx: 0, gy: 0, gz: 0 }));
+    q.finish();
+    const p = pyRun(tt, aa), y = q.sets[0], pr = [];
+    if (!x || q.sets.length !== 1 || p.length !== 1) pr.push(`sets: JS ${q.sets.length}, Python ${p.length}, want 1`);
+    else {
+      if (y.nReps !== 5 || p[0].n !== 5) pr.push(`reps: JS ${y.nReps}, Python ${p[0].n}, want 5`);
+      if (y.lossDoubt !== p[0].doubt) pr.push(`doubt: JS "${y.lossDoubt}", Python "${p[0].doubt}"`);
+      if (wantEnd && y.lossDoubt !== "") pr.push(`doubt "${y.lossDoubt}", want none`);
+      if (Math.abs(y.velLoss - p[0].loss) > 0.005 || y.reps.some((r, j) => Math.abs(r.mcv - (p[0].mcv[j] ?? 9)) > 0.005))
+        pr.push(`MCVs: JS [${y.reps.map((r) => r.mcv.toFixed(3))}], Python [${p[0].mcv.map((v) => v.toFixed(3))}]`);
+      const rec = JSON.parse(JSON.stringify(recordSets({ sets: [y], mark: 1 }, SET_FIELDS).sets[0]));
+      if (y.byEnd !== wantEnd || endsAtDataEnd(rec, y.tAbs)) pr.push(`byEnd ${y.byEnd} (want ${wantEnd}), its record ends at the data's end: ${endsAtDataEnd(rec, y.tAbs)} (want false)`);
+      if (closed(true, y) !== 4) pr.push(`the trap: the clip on its own samples keeps ${closed(true, y)}, want 4`);
+    }
+    if (pr.length) { failures++; console.log(`FAIL the same set, ${what} (D50 follow-up):\n  ${pr.join("\n  ")}`); }
+    else console.log(`PASS the same set, ${what} (D50 follow-up): 5 reps ${(y.velLoss * 100).toFixed(1)}% "${y.lossDoubt}", JS and Python, byEnd ${y.byEnd}; the clip would keep 4`);
+  }
 }
 
 process.exit(failures ? 1 : 0);

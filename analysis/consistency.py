@@ -189,7 +189,9 @@ def sessions_from_exports(paths):
                 acc = np.column_stack([st["ax"], st["ay"], st["az"]]).astype(float)
                 gyro = np.column_stack([st["gx"], st["gy"], st["gz"]]).astype(float)
                 try:
-                    r = R.analyze(st["t"].astype(float), a, lift, acc, gyro)
+                    # the end clip only where the record says the samples stop at the data's end, as the
+                    # app's restore (D50 follow-up): a set closed by quiet is cut at its trail, not at the end
+                    r = R.analyze(st["t"].astype(float), a, lift, acc, gyro, open_end=S.ends_at_data_end(meta, st["tAbs"]))
                 except ValueError:
                     continue
                 sets.append((meta, r))
@@ -472,6 +474,30 @@ def selftest():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     ok &= good
+    # each exported set judged as the app's restore judges it (D50 follow-up): the end clip only where its record
+    # says the samples stop at the data's end (End inside its trail); a reader that ignores the record clips a set
+    # closed by quiet at its trail cut, where a short trail still and the last rep's anchor can go
+    import sessions as S
+    seen, real = [], R.analyze
+    R.analyze = lambda *a, **k: (seen.append(k.get("open_end", True)), real(*a, **k))[1]
+    tmp = Path(tempfile.mkdtemp(prefix="consistency-selftest-"))
+    try:
+        end = float(t_a[-1])
+        kinds = [dict(byEnd=True, dataEndT=end), dict(byEnd=False, dataEndT=end), {}, dict(byEnd=True, dataEndT=end + 3)]
+        e = entry("C", 3, "Squat")
+        e["record"]["sets"] = [{"index": k, "exercise": "Squat", "lift": "squat", **f} for k, f in enumerate(kinds)]
+        e["sets"] = [dict(e["sets"][0], index=k) for k in range(len(kinds))]
+        p = tmp / "bartracker-export-2026-10-23.json"
+        p.write_text(json.dumps({"format": "bartracker-sessions", "version": 1, "exported": "2026-10-23T10:00:00.000Z",
+                                 "sessions": [e]}), encoding="utf-8")
+        sessions_from_exports([p])
+    finally:
+        R.analyze = real
+        shutil.rmtree(tmp, ignore_errors=True)
+    clip = seen == [True, False, False, False] and S.ends_at_data_end(kinds[0], t_a) and not S.ends_at_data_end({}, t_a)
+    ok &= clip
+    print(f"{'PASS' if clip else 'FAIL'}  an exported set is clipped at its end only if its record says the samples stop "
+          f"at the data's end (End inside its trail; not by quiet, not after its trail, not before D49): {seen}")
     print(f"{'PASS' if good else 'FAIL'}  a session in three exports counts once, its newest copy by the export's own time "
           f"(not the names, the order or the file dates)")
     # by exercise: a curl and an OHP share the "free" profile and the load, but aren't one exercise

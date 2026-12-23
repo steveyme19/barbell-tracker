@@ -32,7 +32,7 @@ export const STALE_WHY = "listed twice under one index by an older app: its raw 
 /**
  * summaries: the record's sets (stored summaries, each with its index). raws: Map index -> { samples,
  * tAbs } for every raw row of the session (rows with no summary included). analyzeSet(samples,
- * exercise) -> { res, used, reps } (app.js's, closed-set rules). Returns
+ * exercise, openEnd) -> { res, used, reps } (app.js's, closed-set rules; openEnd: endsAtDataEnd). Returns
  *   restored: [{ summary, raw, res, used, reps }] in index order, the sets that come back;
  *   kept: [summary + { keptWhy }] in index order, the ones that don't, as stored;
  *   nextIndex: for the next set (with the record's mark, nextSetIndex).
@@ -44,6 +44,14 @@ export const STALE_WHY = "listed twice under one index by an older app: its raw 
  * earlier ones are kept as stored. Their order in the record says which is which, so recordSets
  * writes kept sets before the restored one of the same index.
  */
+/** A stored set's samples stop where the session's data did, so its analysis can't judge a still in their
+ * last ~0.1 s (reps.js analyze's openEnd, D50): the end closed it inside its trail. A set closed by quiet,
+ * or by the end after its trail, had samples past its cut; a record from before D49 (no byEnd, dataEndT)
+ * can't say and is read as one of those, as every set was before D50. tAbs: the set's sample times. */
+export function endsAtDataEnd(rec, tAbs) {
+  return rec.byEnd === true && Number.isFinite(rec.dataEndT) && tAbs.length > 0 && tAbs[tAbs.length - 1] >= rec.dataEndT;
+}
+
 export function planRestore(summaries, raws, analyzeSet, mark = 0) {
   const restored = [], kept = [];
   const byIndex = new Map();
@@ -57,7 +65,7 @@ export function planRestore(summaries, raws, analyzeSet, mark = 0) {
     if (!raw || !raw.samples?.length) { kept.push({ ...r, keptWhy: "raw samples not on this device" }); continue; }
     let a;
     try {
-      a = analyzeSet(raw.samples, r.exercise);
+      a = analyzeSet(raw.samples, r.exercise, endsAtDataEnd(r, raw.tAbs ?? []));
     } catch (err) {
       kept.push({ ...r, keptWhy: `analysis failed: ${err.message}` });
       continue;

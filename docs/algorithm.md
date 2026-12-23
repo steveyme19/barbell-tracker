@@ -155,7 +155,11 @@ integrated velocity, so there's no chicken-and-egg problem.
   pass has the data's end, so this is every set's last anchor, not just End's. A still
   long enough to count is padded back out to the last sample, so a recording that ends
   ~0.45 s or more into a rest reads as before. The start keeps its cut windows: the past
-  they miss never arrives, and the first still is taken as the rest anyway.
+  they miss never arrives, and the first still is taken as the rest anyway. Only where the
+  samples stop at the data's end (`open_end`): a live pass, a file, a set End closed inside
+  its trail. Where the tracker cut a set closed by 15 s of quiet (or by End after its trail)
+  the samples past the cut exist and are quiet, and the cut windows are judged as before
+  D50: a short trail still there would go, and the last rep with its anchor.
 - **Hand-held pauses wiggle more than a phone on a table.** The phone version uses a
   0.15 m/s² wiggle limit. The bar will probably allow tighter.
 - **Long sets break the coasting check.** After 10+ s without a pause, drift alone can
@@ -638,7 +642,16 @@ Flag a rep (show it in the app, don't hide it) when:
   ended mid rep 3 read 43%, 26% intact); with a short trail the last rep's end was decided without the
   samples after it (the 10-31 deadlift read as a free lift: 0.603, 0.581 intact). Its loss is uncertain
   the same way, and the card says the data ended before the set did. A set a still anchored and 2 s
-  followed keeps its reps: under the lift's own profile they're the set's as far as it got. A restore or a rename re-analyzes the set's own samples, which don't hold the session's
+  followed keeps its reps: under the lift's own profile they're the set's as far as it got. Unless
+  the analysis has a rep after the set's last one that no still has anchored yet (D51): the closed
+  set keeps only anchored reps, so that rep was dropped and the set read certain without it (the
+  10-16 phone set read 4 reps and 60% for 0.7 s after rep 5's lockout, the whole set 0%). Its end
+  runs on to the data's end and its ROM rides on drift until a still comes, finished or not, so any
+  such rep at or over the set's rack floor counts (a rerack bump under it doesn't; the rack filter's
+  too-big test can't judge it yet: the 10-16 squat's 0.64 m rep 2 read up to 1.1 m). A rep the
+  analysis doesn't report yet isn't seen: a deadlift with hands on the bar between reps finds its
+  last rep only once the bar is back on the floor (the 11-02 set: 2.15 s after its lockout). A
+  restore or a rename re-analyzes the set's own samples, which don't hold the session's
   end, so the set keeps how it was closed (`byEnd`, `dataEndT`) and the rule is asked again of the
   new reps: under another lift they can lose the anchor or the trail the old ones had.
 

@@ -143,5 +143,18 @@ const idx = (xs) => xs.map((x) => (x.summary ?? x).index);
     "nextSetIndex: the highest of sets, kept sets, rows and the mark");
 }
 
+{ // a restore re-analyzes a set with the end clip only where its record says the samples stop at the data's
+  // end (D50 follow-up, endsAtDataEnd): End closed it inside its trail. A set closed by quiet, by End after its
+  // trail, or a record from before D49 is judged without it (with it, a short trail still at its cut can go,
+  // and the last rep's anchor with it)
+  const seen = [];
+  const spy = (samples, name, openEnd) => { seen.push(openEnd); return analyzeSet(samples); };
+  const rawTo = (end) => ({ samples: [{ t: 0, reps: 3 }], tAbs: [0, end] });
+  const recs = [sum(0, { byEnd: true, dataEndT: 5 }), sum(1, { byEnd: false, dataEndT: 5 }), sum(2), sum(3, { byEnd: true, dataEndT: 8 })];
+  planRestore(recs, new Map(recs.map((r) => [r.index, rawTo(5)])), spy);
+  check(JSON.stringify(seen) === "[true,false,false,false]",
+    `the end clip on a restore only where the record ends at the data's end (End inside its trail; not quiet, not after the trail, not before D49): ${JSON.stringify(seen)}`);
+}
+
 console.log(fails ? `${fails} FAIL` : "PASS");
 process.exit(fails ? 1 : 0);

@@ -157,18 +157,36 @@ def loss_doubt(reps, hole=False, cut=False):
     return "cut off" if cut else ""
 
 
-def cut_off(by_end, reps, last_end_t, data_end_t):
+def rep_after(found, reps, lift):
+    """The analysis found a rep after the set's last one (D51): one closed_set_reps dropped because no
+    still has anchored it yet. found: analyze()'s reps; reps: the set's. A motion under the set's rack
+    floor (a rerack bump) doesn't count, as drop_rack_moves would drop it; its too-big test doesn't
+    apply: an unanchored rep's ROM rides on drift until a still anchors it (the 10-16 2131 squat's rep 2,
+    0.64 m, read up to 1.10 m and growing as the data's end moved on, past squat's 1.0 m cap)."""
+    if not reps:
+        return False
+    floor = max(RACK_MIN_ROM if lift != "phone" else 0.0, RACK_FRAC * np.median([r["rom"] for r in reps]))
+    return any(r["start"] > reps[-1]["start"] and "no end anchor" in r["flags"] and r["rom"] >= floor
+               for r in found)
+
+
+def cut_off(by_end, reps, last_end_t, data_end_t, found=(), lift=None):
     """The data ended before the set's end was seen (D49). by_end: the session ended (End, or the link
     down at End) less than SET_GAP after the set's last active block, so no quiet closed it. Then:
     - no still anchored any rep: the reps ride on unanchored drift and the last may be half a
       concentric (the 10-31 squat ended mid rep 3 reads 43%, 26% intact; a half rep's MCV can top the
       set's best);
     - or the data stopped less than TRAIL after the last rep's end (last_end_t, data_end_t: session
-      times), the trail every set closed by quiet gets: where that rep ends was decided without it.
+      times), the trail every set closed by quiet gets: where that rep ends was decided without it;
+    - or the analysis (found) has a rep after the set's last one (rep_after, D51): a rep no still has
+      anchored yet, finished or not (unanchored, its end runs on to the data's end either way). The set
+      was certain without it once the data ran 2 s past the reps before it: the 10-16 1844 phone set read
+      4 reps and 60% for 0.7 s after rep 5's lockout, the whole set 0% (rep 5 its best).
     A set that a still anchored, and the trail followed, keeps those reps: a true prefix of the set."""
     if not by_end:
         return False
-    return all("no end anchor" in r["flags"] for r in reps) or data_end_t - last_end_t < TRAIL
+    return (all("no end anchor" in r["flags"] for r in reps) or data_end_t - last_end_t < TRAIL
+            or rep_after(found, reps, lift))
 
 
 def outer_hole(before, seg_t, after, r):
@@ -224,7 +242,9 @@ def find_sets(t, a_raw, lifts, acc=None, gyro=None):
         named = lifts[min(len(sets), len(lifts) - 1)]
         cut = lambda arr: None if arr is None else arr[i0:i1 + 1]
         try:
-            r = R.analyze(t[i0:i1 + 1], a_raw[i0:i1 + 1], named, cut(acc), cut(gyro))
+            # the samples stop at the data's end only if the segment runs to it (D50 follow-up): a set
+            # closed by quiet, or by the end after its trail, has samples past its cut
+            r = R.analyze(t[i0:i1 + 1], a_raw[i0:i1 + 1], named, cut(acc), cut(gyro), open_end=i1 == len(t) - 1)
         except ValueError:
             continue
         lift = r["lift"]                     # the name, or what the sensor saw (D21)
@@ -236,7 +256,8 @@ def find_sets(t, a_raw, lifts, acc=None, gyro=None):
         # closed by the data's end, not by SET_GAP of quiet (find_segments' last, still open)
         by_end = k == len(segs) - 1 and len(active) - 1 - b1 < gap
         s = dict(i0=i0, i1=i1, reps=reps, mount=r["mount"],
-                 **set_summary(lift, reps, t[i0:i1 + 1], hole, cut_off(by_end, reps, t[i0 + reps[-1]["end"]], t[-1])))
+                 **set_summary(lift, reps, t[i0:i1 + 1], hole,
+                               cut_off(by_end, reps, t[i0 + reps[-1]["end"]], t[-1], r["reps"], lift)))
         s["rest_before"] = s["start_t"] - sets[-1]["end_t"] if sets else None
         sets.append(s)
     return sets

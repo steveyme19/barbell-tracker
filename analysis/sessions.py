@@ -65,6 +65,16 @@ def load(path):
     return out
 
 
+def ends_at_data_end(meta, t_abs):
+    """A stored set's samples stop at the data's end (resume.js endsAtDataEnd, D50 follow-up): End closed it
+    (byEnd) inside its trail, its last sample at the data's end (dataEndT). A set closed by quiet or by End
+    after its trail has samples past its cut, and a record from before D49 says neither: those are judged
+    without the end clip, as the app's restore does. meta: the set's record; t_abs: its tAbs."""
+    end = meta.get("dataEndT")
+    return (meta.get("byEnd") is True and isinstance(end, (int, float)) and bool(np.isfinite(end))
+            and len(t_abs) > 0 and float(t_abs[-1]) >= end)
+
+
 def set_csv(st):
     """One set as the app's CSV (fileio.js toCSV): t from the set's first sample, 7 significant digits."""
     t = st["t"] - st["t"][0] if st["n"] else st["t"]

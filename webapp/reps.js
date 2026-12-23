@@ -218,14 +218,15 @@ export function rolling(y, n) {
 }
 
 /** [start, end] index pairs of still periods at least MIN_STILL long. */
-export function findStillRuns(aRaw, g, fs, S = SETTINGS, stdMax = S.STILL_STD, devMax = S.STILL_DEV) {
+export function findStillRuns(aRaw, g, fs, S = SETTINGS, stdMax = S.STILL_STD, devMax = S.STILL_DEV, openEnd = true) {
   const n = Math.trunc(S.STILL_WINDOW * fs);
   const { mean, std } = rolling(aRaw, n);
   const N = aRaw.length;
   // D50: at the data's end a sample isn't judged until its whole window is in (reps.py find_still_runs:
   // where the data stops on a slow start, the part it has is quiet, a still that more data breaks; the
-  // start keeps its cut windows, the past they miss never arrives)
-  const last = N - 1 - Math.floor((n - 1) / 2);
+  // start keeps its cut windows, the past they miss never arrives). openEnd: the samples stop where the
+  // data does; not where the tracker cut a set closed by quiet, whose samples past the cut exist
+  const last = openEnd ? N - 1 - Math.floor((n - 1) / 2) : N - 1;
   const still = (i) => i <= last && std[i] < stdMax && Math.abs(mean[i] - g) < devMax;
   const runs = [];
   let i = 0;
@@ -1060,7 +1061,7 @@ export function findReps(x, v, t, windows, S = SETTINGS, bottomRef = null, stopF
  * imu = { ax, ay, az, gx, gy, gz } arrays lets the sensor check machine vs free weight
  * (D21), and res.lift is the profile actually used. Returns everything the UI needs.
  */
-export function analyze(tIn, aRaw, S = SETTINGS, imu = null) {
+export function analyze(tIn, aRaw, S = SETTINGS, imu = null, openEnd = true) {
   if (tIn.length < 10) return { error: "Not enough data yet." };
   const t = Float64Array.from(tIn, (x) => x - tIn[0]);
   const dts = [];
@@ -1070,24 +1071,24 @@ export function analyze(tIn, aRaw, S = SETTINGS, imu = null) {
   const early = [];
   for (let i = 0; i < t.length && t[i] < 0.3; i++) early.push(aRaw[i]);
   let g = median(early.length ? early : [aRaw[0]]);
-  let runs = findStillRuns(aRaw, g, fs, S);
+  let runs = findStillRuns(aRaw, g, fs, S, S.STILL_STD, S.STILL_DEV, openEnd);
   if (!runs.length) return { error: "No still periods found. Start with the phone still.", fs };
   let sum = 0;
   let cnt = 0;
   for (const [s, e] of runs) for (let i = s; i <= e; i++) { sum += aRaw[i]; cnt++; }
   g = sum / cnt;
-  runs = findStillRuns(aRaw, g, fs, S);
+  runs = findStillRuns(aRaw, g, fs, S, S.STILL_STD, S.STILL_DEV, openEnd);
   if (!runs.length) return { error: "No still periods found. Start with the phone still.", fs };
   // Noise-matched limits (D20), only when tighter than the defaults, then gravity again.
   const { stdMax, devMax, noise } = stillLimits(aRaw, fs, runs, S);
   if (stdMax < S.STILL_STD || devMax < S.STILL_DEV) {
-    runs = findStillRuns(aRaw, g, fs, S, stdMax, devMax);
+    runs = findStillRuns(aRaw, g, fs, S, stdMax, devMax, openEnd);
     if (!runs.length) return { error: "No still periods found. Start with the phone still.", fs };
     sum = 0;
     cnt = 0;
     for (const [s, e] of runs) for (let i = s; i <= e; i++) { sum += aRaw[i]; cnt++; }
     g = sum / cnt;
-    runs = findStillRuns(aRaw, g, fs, S, stdMax, devMax);
+    runs = findStillRuns(aRaw, g, fs, S, stdMax, devMax, openEnd);
     if (!runs.length) return { error: "No still periods found. Start with the phone still.", fs };
   }
   let a = Float64Array.from(aRaw, (x) => x - g);

@@ -1694,17 +1694,18 @@ Against the code before (1,020 wrong certain ends, 2,836 false live readings giv
 - a still under 0.5 s that runs to the data's end dropped: 908 and 2,771 (8,264), no whole reading
   changed, cues later on more files (73).
 
-**What it costs.** Measured by the review over 50 pass phases: 635 of 14,614 first cues later, none
-added. 581 by one 0.5 s pass. 24 by 1.5 s, all on the 10-16 1844 phone set at 10 to 20% (8 phases of
-50; 2 phases cue 1.0 s earlier there): a short-lived window mid-rep now open 0.17 s instead of 0.23 s.
+**What it costs.** Measured by the review over 50 pass phases: 635 of 14,614 first cues moved, none
+added: 629 later and 6 earlier (the 10-16 1844 phone set's 10, 15 and 20% in 2 phases, by 1.0 s), and 8
+lost. Of the later, 581 by one 0.5 s pass. 24 by 1.5 s, all on the 1844 set at 10 to 20% (8 phases of
+50): a short-lived window mid-rep now open 0.17 s instead of 0.23 s.
 22 by 2.5 s, `fake_deadlift`'s 30 and 35%: a still in the middle of rep 6 now read from 15.01 s instead
-of 14.90 s, to 15.38 s either way (a reading under the set's, between two passes). 2 by 5.0 s and 8
-lost: the soft deadlift's false cues, gone, its real 20% coming at rep 6. With a 1 s pass, 307 moved,
+of 14.90 s, to 15.38 s either way (a reading under the set's, between two passes). 2 by 5.0 s, and the
+8 lost: the soft deadlift's false cues (25 to 40%, in 2 phases), gone, its real 20% coming at rep 6. With a 1 s pass, 307 moved,
 the most 3.0 s. At End, for the ~0.1 s after a set's last still would have appeared:
 - 225 ends that read certain now read as they did before that still (163 on 7 real recordings: the
   10-17 lat raise 61.1% certain to 66.6% "cut off"), "cut off" where that still was the only anchor;
 - 743 ends that read the last rep "cut off" now read certain without it, and 85 that read it certain
-  now read certain without it: D49's gap below, open ~0.1 s longer per rep (the 10-23 deadlift's red
+  now read certain without it: D49's gap below (closed by D51), open ~0.1 s longer per rep (the 10-23 deadlift's red
   at 10% is gone for 20 rows; the 10-16 1844 phone set reads 4 reps and 60% for 4 rows, its whole set
   0%, which it read for the rows before those already).
 - A still the data's end makes also moves the mount estimate (D40's attitude, from the stills) when a
@@ -1737,10 +1738,8 @@ the most 3.0 s. At End, for the ~0.1 s after a set's last still would have appea
   can't see it: its window is whole). Cases: `fake_deadlift`'s 153 ends (a 0.45 s still at 14.56 to
   15.01 s inside rep 6) and the grinder's closed set. Waiting for the look changes whole readings
   (above); waiting in live passes only would need a mode through `analyze()` in both languages.
-- **D49's gap: End drops a finished last rep no still has anchored yet.** `closedSetReps` keeps the
-  anchored reps and `cutOff` measures `TRAIL` from the last one kept, so the set reads certain over the
-  reps before it. A true prefix, but it can be red where the set isn't (the 1844 set above). The fix:
-  for a set closed by End, doubt when the analysis has a rep after the last one kept (`sets.py` first).
+- **D49's gap: End drops a finished last rep no still has anchored yet.** Done: D51 (below), where the
+  analysis has found the rep.
 - **An anchored rack bump drops the whole set at End.** `closedSetReps` picks the anchored reps before
   dropping rack moves, so on a no-pause set a short bump a still anchored is the only "anchored" rep,
   the rack filter removes it, and nothing is left: End from 7.5 s to 20.7 s into `fake_session_squat`'s
@@ -1757,10 +1756,111 @@ the most 3.0 s. At End, for the ~0.1 s after a set's last still would have appea
   JS against Python; a missing fixture there fails instead of skipping.
 - `stopcue.mjs` section 7: the soft deadlift ended at each row from 5328 to 5335, live and at End: no
   cue past the intact set's finished reps, no certain loss over them, and both halves must have run.
-  It checks the trap is still there (rep 5's pull, from the fixture's truth file, inside those rows).
+  It checks the trap: rep 5's pull (from the fixture's truth file) inside those rows, and, judged without
+  the rule, a still the data's end makes at one of them at least. Until 12-21 it checked only the pull's
+  place, which the fixture keeps with the hitch 20 to 30 ms shorter and no trap (the wrapper session's
+  review).
 - Removing the JS line fails both (stopcue reads 41.9% again; parity fails that row and 4 files cut
   off partway, the mount JS against Python). Removing the Python line fails the width pin and the same
   4 files, and `sets.py` alone reads the row certain at [0.571, 0.370, 0.569, 0.332].
+
+**D50 follow-up (2026-12-23): the clip only at the data's end**
+- The wrapper session's review of D50 (12-21) found the clip also ran where the tracker cut a set that
+  15 s of quiet closed (`SET_GAP`), at its `TRAIL` 2 s past the last rep. The samples past that cut exist
+  and are quiet, so nothing there is cut short; clipped, a short trail still that ends at the cut went,
+  and the last rep's anchor with it. The review's set (5 reps, 381 samples of fidget, then still) read 4
+  reps since D50, 5 before. The cliff is older (D31's trail): D50 moved it 0.07 to 0.13 s earlier (HEAD
+  dropped rep 5 from 374 fidget samples on, the code before D50 from 388). Synthetic only: no shipped
+  recording changes.
+- So `analyze()` takes `open_end` (`openEnd`), default true, into `find_still_runs`: a live pass, a file,
+  a set End closed inside its trail. False where samples exist past the cut: `find_sets` when the segment
+  doesn't run to the last sample, `closeSegment` unless End closed it and it runs to the last sample
+  buffered (a set closed by quiet always has one past its cut, the sample arriving, which `push()` buffers
+  after the close: a link dropout from inside the trail read as the data's end, 4 reps for Python's 5, the
+  D51 review), and a restore or rename unless the record says its samples stop at the data's end
+  (`resume.js` `endsAtDataEnd`: byEnd, and its last sample at `dataEndT`; the rename in `app.js` passes it
+  too, which no test reaches). A record from before D49 (no byEnd) re-analyzes as before D50. The export
+  reader (`consistency.py`, so `rpe.py`) asks each set's record the same way (`sessions.py`
+  `ends_at_data_end`). A bare set CSV has no record: the Python tools judge it as its own end, which can
+  differ from the app's card on a set closed by quiet whose short trail still ends at its cut.
+- Tests: `parity.mjs`'s width pin also checks that with `open_end` off the cut window is judged as before
+  (a still one sample early); the review's set closed by quiet reads 5 reps and certain in both languages
+  (4 with the clip). `stopcue.mjs` section 7 stores and restores each row's End set through the record:
+  no certain loss over the intact set's finished reps (judged without the rule, rows 5330 and 5331 read
+  the trap's 41.9% certain again). Forcing `openEnd` true in `closeSegment`, or `open_end` in `find_sets`,
+  fails the set closed by quiet (4 reps against the other language's 5); `endsAtDataEnd` always false
+  fails section 7's restore. After the D51 review (12-23) the same set runs two more ways in `parity.mjs`:
+  with a 20 s link dropout from its trail cut's last sample (closed by quiet: 5 reps in both, and its
+  record doesn't end at the data's end), and with End 3 s past its cut (byEnd, 5 reps, certain, no
+  clip). Dropping `byEnd &&` from `closeSegment`'s `openEnd` fails the first (JS 4, Python 5);
+  `openEnd = byEnd` fails the second; `endsAtDataEnd` without its tAbs test fails the second's record
+  check. `resume.mjs` checks what `planRestore` hands the analysis for each kind of record (`[true, false,
+  false, false]`; without the argument `[null, ...]` fails), and `consistency.py --selftest` the same of
+  the export reader (a reader that clips every set fails).
+
+**D51 (2026-12-23): End doubts a set when the analysis has a rep after its last**
+- D49's gap. A set End closes keeps its anchored reps (`closedSetReps`) and `cutOff` measures `TRAIL` from
+  the last one kept. A last rep no still has anchored yet is dropped, and once the data runs 2 s past the
+  reps before it the set reads certain without it: the 10-16 1844 phone set read 4 reps and 60% for 0.7 s
+  after rep 5's lockout, the whole set 0% (rep 5 its best). The 11-02 drop set ended 1 s after rep 3's
+  lockout read 2 reps, 15.6%, certain (3 reps intact: 39.5%, rep 3 its slowest).
+- Rule (`sets.py` `rep_after`, `sets.js` `repAfter`, in `cut_off` / `cutOff`): a set End closed is cut
+  off also when the analysis has a rep after the set's last kept one that no still has anchored ("no
+  end anchor") with ROM at the set's rack floor or over it: max(`RACK_MIN_ROM`, 0 for phone; `RACK_FRAC`
+  x the set's median ROM). Doubt only: the reps don't change, nor do live readings. Only the rack
+  filter's too-small test: an unanchored rep's end runs on to the data's end and its ROM rides on drift
+  until a still comes, finished or not (the 10-16 2131 squat's 0.64 m rep 2 read up to 1.10 m and
+  growing, past squat's 1.0 m cap). A rerack bump under the floor doesn't count.
+- Scored on 63 recordings and profiles (all of `analysis/data` with a set, the long ones every 5th row,
+  the 3 session fixtures every 25th), the data ending at each: 118,918 Ends. HEAD's certain End sets,
+  sorted against the intact set: 28,964 complete (C), 5,099 missing a rep the intact set had finished
+  (G, the gap), 5,652 missing one in progress (S), 437 not the intact reps (W). Each candidate only adds
+  doubt, so each is a verdict on those sets:
+
+  | rule | G caught | C doubted (wrongly) | S doubted |
+  |---|---|---|---|
+  | any rep after the last kept | 4,947 | 827 | 4,346 |
+  | any unanchored one | 4,945 | 482 | 4,342 |
+  | the rack filter on the later reps | 4,363 | 52 | 3,009 |
+  | **unanchored, at the rack floor or over (D51)** | **4,943** | **52** | **2,859** |
+  | unanchored, `RACK_MIN_ROM` or over | 4,943 | 261 | 3,772 |
+  | the data doesn't end in a still | 5,099 | 8,609 | 5,650 |
+
+  The rack filter in full misses 580 more: its too-big test throws out the drifting ROM (the 2131 squat
+  at every row: 260 of 1,882 caught). The last rule doubts 8 whole real recordings. On the real recordings D51
+  catches 2,577 of their 2,733 G rows and doubts no C row; the shipped code was checked against HEAD
+  plus the rule at every End row of 8 recordings (the same reps, the doubt exactly where the rule says).
+- **What it doesn't catch: a rep the analysis hasn't found yet.** A deadlift with hands on the bar
+  between reps has no still at the floor, and the analysis reports the last rep only once the bar is
+  back on it: the 11-02 set's rep 3 2.15 s after its lockout (44 of its 134 G rows caught), the 10-31
+  deadlift read as a free lift (0 of 66; under deadlift 253 of 253). That is the 156 G rows left.
+  `stopcue` lists them as info.
+- **What it costs: handling before the set closes, then End.** All 52 C rows are the last set of
+  `fake_session_squat_handled` (D31: the phone lifted 0.5 m off the bar 4 s after the rerack and held
+  while End is tapped): 28.8% certain until D51, "cut off" now. Not in the sweep, the raw
+  `fake_bench_pod_lift_10s` too: the pod laid on the bench 1 s before the end, which raw isn't a still
+  (D20, D43 Open), so it drifts into a 0.57 m/s "rep" (calibrated it's a still: certain). The one real
+  handled recording, the 10-23 deadlift, never flags: its handling reads stills and no rep. Nothing
+  separates handling from a rep here: every rule above flags the handled set, and a rest gate would sit
+  between the 1844 set's 2 s still before rep 5 and the handled fixture's 4 s hold. A "?" keeps the set
+  out of the profile; a certain loss without its last rep goes in it. `gym-day.md`: End after the double
+  buzz (closed by quiet, D51 doesn't apply), before taking the pod off.
+- S: 2,859 of the 5,652 Ends inside a rep now read "cut off" (the rest are reps the analysis hasn't
+  found yet, or under the floor so far). Honest either way: the End came inside the set.
+- Not D51's: the 437 W, certain End sets whose reps aren't the intact set's, unchanged. Most are a rep's
+  MCV that still moves with the data's end: the 1844 set ended at 23.8 s reads rep 4 at 0.465 m/s, the
+  whole set 0.240 (235 of its Ends).
+- Tests. `parity.mjs`: the 1844 set ended at row 1700 is "cut off", JS against Python; the 11-02 drop
+  set's row 10531 pin flips to "cut off" (it pinned the gap: 2 reps 15.6% certain); the handled session
+  and the raw pod lift are pinned per set. `stopcue.mjs` section 6: on its 9 recordings and profiles, no
+  certain set End closed misses a rep the intact set finished before the data's end and the analysis
+  found (D51 can see it), at End, restored or renamed; the ones it can't see are listed as info. The
+  record check moved to row 4600 of the 10-31 deadlift (row 5752 ends inside rep 5: cut off under both
+  profiles now). Section 8: the 1844 set from rep 5's lockout (every row) and the 2131 squat from rep 2's end
+  (every 5th row): each row until a still anchors the rep is doubted, and the trap must be there (an unanchored later rep at
+  every row; over the cap on the squat). Removing `repAfter` from `cutOff` fails 8 parity checks (JS
+  against Python, and the pins) and 8 in `stopcue`; removing `rep_after` from `cut_off` fails the same 8
+  in parity.
 
 ## Proposed (say yes or no)
 

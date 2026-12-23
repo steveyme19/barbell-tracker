@@ -26,7 +26,7 @@ import path from "node:path";
 import { parseRecording } from "../fileio.js";
 import { analyze, magnitude, imuOf, SETTINGS } from "../reps.js";
 import { SessionTracker, dropRackMoves, setSummary, resummarize, closedSetReps, liveReading, stopCue } from "../sets.js";
-import { recordSets, SET_FIELDS } from "../resume.js";
+import { recordSets, SET_FIELDS, endsAtDataEnd } from "../resume.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SQUAT360 = "analysis/data/gym-2026-10-31/session-2026-10-31-141346/bar-squat-2026-10-31-1413-set01.csv";
@@ -302,25 +302,44 @@ console.log("-- the session's end: the data stops at every 47th row");
   check(renames > 0, `the renames above ran (${renames})`);
 }
 { // the record the app writes (resume.js SET_FIELDS) keeps how a set was closed: the 10-31 deadlift ended at
-  // row 5752 is certain under deadlift, and renamed to a free lift after a restore it is cut off (26.1%
-  // certain and red at 20% if the record lost byEnd and dataEndT; the whole set as free reads 10.0%)
+  // row 4600, in rep 4's pull, is cut off under deadlift (D51: its analysis has found rep 4, no still yet),
+  // and a restore keeps that; renamed to a free lift it reads 3 reps, 1.5%, certain (that profile hasn't
+  // found rep 4 yet). A record without byEnd and dataEndT (from before D49) keeps its stored "cut off"
+  // instead. Until D51 this was row 5752 the other way round (certain under deadlift, cut off as free), which
+  // D51 made cut off under both: it ends inside rep 5
   const r0 = await load("analysis/data/gym-2026-10-31/session-2026-10-31-142804/bar-deadlift-2026-10-31-1428-set01.csv");
-  const s = replayHoles(r0, "deadlift", [[5752, 1e9]], { targets: [], live: false }).sets.at(-1);
+  const s = replayHoles(r0, "deadlift", [[4600, 1e9]], { targets: [], live: false }).sets.at(-1);
   const row = JSON.parse(JSON.stringify(recordSets({ sets: [s], mark: 1 }, SET_FIELDS).sets[0]));
   const set = { ...row, samples: s.samples, tAbs: s.tAbs };
-  const a = reanalyze(set, "deadlift"), b = reanalyze(set, "free");
+  const old = { ...set }; delete old.byEnd; delete old.dataEndT;
+  const a = reanalyze(set, "deadlift"), b = reanalyze(set, "free"), c = reanalyze(old, "free");
   const back = resummarize(a.res.lift, a.reps, set, a.res), asFree = resummarize(b.res.lift, b.reps, set, b.res);
-  check(s.byEnd && s.lossDoubt === "" && back.lossDoubt === "" && asFree.lossDoubt === "cut off",
-    `the 10-31 deadlift ended at row 5752, stored and restored: "${back.lossDoubt}" ${(back.velLoss * 100).toFixed(1)}%,`
-    + ` renamed to a free lift: "${asFree.lossDoubt}" ${(asFree.velLoss * 100).toFixed(1)}%`);
+  const oldFree = resummarize(c.res.lift, c.reps, old, c.res);
+  check(s.byEnd && s.lossDoubt === "cut off" && back.lossDoubt === "cut off" && asFree.lossDoubt === ""
+    && oldFree.lossDoubt === "cut off",
+    `the 10-31 deadlift ended at row 4600, stored and restored: "${back.lossDoubt}" ${(back.velLoss * 100).toFixed(1)}%,`
+    + ` renamed to a free lift: "${asFree.lossDoubt}" ${(asFree.velLoss * 100).toFixed(1)}% (a record without the fields:`
+    + ` "${oldFree.lossDoubt}")`);
 }
 // a set re-analyzed the way restore and rename do (app.js analyzeSet): its own samples, one lift profile
 function reanalyze(set, lift) {
   const sm = set.samples;
   const res = analyze(sm.map((x) => x.t), magnitude(sm.map((x) => x.ax), sm.map((x) => x.ay), sm.map((x) => x.az)),
-    { ...SETTINGS, LIFT: lift }, imuOf(sm));
+    { ...SETTINGS, LIFT: lift }, imuOf(sm), endsAtDataEnd(set, set.tAbs));
   const used = res.error ? lift : res.lift;
   return { res: { ...res, lift: used }, reps: res.error ? [] : closedSetReps(res.reps, used) };
+}
+// a set matched to ref's reps from k0 on (n of them) leaves out the next rep of the same intact set though it
+// had finished (its end) by the data's end, dataEndT (D51)
+function missesFinished(k0, n, dataEndT, ref) {
+  const next = ref[k0 + n];
+  return !!next && next[3] === ref[k0][3] && next[2] <= dataEndT;
+}
+// the analysis (found: analyze()'s reps) has a rep after a set's last one (reps) that no still has anchored:
+// what D51 can see. A later rep that is anchored and still left out, the rack filter dropped (D31: a deadlift
+// renamed to a free lift reads its drift as a 3.1 m "rep", the 11-02 set ended at row 13977)
+function foundAfter(found, reps) {
+  return found.some((r) => r.start > reps[reps.length - 1].start && r.flags.includes("no end anchor"));
 }
 // rep starts and MCVs (t, mcv) as far as they go: within 0.3 s and 0.01 m/s of a run of ref's, in order
 function prefixOf(starts, mcvs, ref) {
@@ -336,13 +355,13 @@ const ENDS = [...FILMED,
 for (const [rel, lift] of ENDS) {
   const r0 = await load(rel);
   const base = replayHoles(r0, lift, [], { targets: [], live: false }).sets;
-  const ref = base.flatMap((x) => x.reps.map((q) => [x.tAbs[q.start], q.mcv]));
+  const ref = base.flatMap((x, si) => x.reps.map((q) => [x.tAbs[q.start], q.mcv, x.tAbs[q.end], si]));
   let n = 0, certain = 0, doubted = 0, again = 0, againCertain = 0, noRef = 0;
-  const bad = [], badAgain = [], mislabel = [];
+  const bad = [], badAgain = [], mislabel = [], gaps = [], unseen = [];
   // the intact set under every profile: what a rename or a restore of a set the end cut off must agree with
-  const refUnder = Object.fromEntries(PROFILES.map((p) => [p, base.flatMap((x) => {
+  const refUnder = Object.fromEntries(PROFILES.map((p) => [p, base.flatMap((x, si) => {
     const { reps } = reanalyze(x, p);
-    return reps.map((q) => [x.tAbs[q.start], q.mcv]);
+    return reps.map((q) => [x.tAbs[q.start], q.mcv, x.tAbs[q.end], si]);
   })]));
   for (let row = 300; row < r0.t.length; row += 47) {
     const r = replayHoles(r0, lift, [[row, 1e9]], { targets: [], live: false });
@@ -355,6 +374,9 @@ for (const [rel, lift] of ENDS) {
       const ok = k0 >= 0 && k0 + x.reps.length <= ref.length
         && x.reps.every((q, j) => Math.abs(st[j] - ref[k0 + j][0]) < 0.3 && Math.abs(q.mcv - ref[k0 + j][1]) <= 0.01);
       if (!ok) bad.push(`row ${row}: ${x.nReps} reps [${x.reps.map((q) => q.mcv.toFixed(3))}] ${(x.velLoss * 100).toFixed(1)}%`);
+      else if (x.byEnd && missesFinished(k0, x.reps.length, x.dataEndT, ref)) {
+        (foundAfter(x.analysis?.reps ?? [], x.reps) ? gaps : unseen).push(`row ${row}: ${x.nReps} reps ${(x.velLoss * 100).toFixed(1)}%`);
+      }
     }
     // every 4th end: each set the end closed, renamed to every profile (its own one is a restore)
     if (n % 4) continue;
@@ -374,7 +396,10 @@ for (const [rel, lift] of ENDS) {
           // deadlift, on turnaround anchors in a window no still closed (D49, not done)
           noRef++;
           if (!st.every((t0) => ref.some(([r0]) => Math.abs(r0 - t0) < 0.3))) badAgain.push(`${what}, a rep the set doesn't have`);
-        } else if (!prefixOf(st, reps.map((q) => q.mcv), refUnder[p])) {
+        } else if (prefixOf(st, reps.map((q) => q.mcv), refUnder[p])) {
+          const k0 = refUnder[p].findIndex(([t0]) => Math.abs(t0 - st[0]) < 0.3);
+          if (missesFinished(k0, reps.length, x.dataEndT, refUnder[p])) (foundAfter(res.reps, reps) ? gaps : unseen).push(`${what} re-analyzed`);
+        } else {
           // a squat renamed to a deadlift name (big 3 to big 3) is mislabelled: every number is off anyway,
           // and the deadlift profile reads the rack as a bottom, seconds after the last rep (D49, not done)
           (BIG3.has(lift) && BIG3.has(p) && p !== lift ? mislabel : badAgain).push(what);
@@ -384,6 +409,16 @@ for (const [rel, lift] of ENDS) {
   }
   check(!bad.length && base.every((x) => !x.lossDoubt), `${path.basename(rel)} [${lift}]: ${n} ends, ${certain} certain sets (the intact`
     + ` reps as far as they go), ${doubted} uncertain${bad.length ? `; certain but not the intact reps: ${bad.slice(0, 5).join("; ")}` : ""}`);
+  // D51: nor may one miss a rep the intact set finished before the data's end that the analysis has found (a
+  // rep no still had anchored yet, dropped from the set: the 10-16 1844 phone set read 4 reps and 60% for
+  // 0.7 s after rep 5's lockout, the whole set 0%, rep 5 its best). One the analysis hasn't found yet D51
+  // can't see: a deadlift with hands on the bar between reps finds its last rep once the bar is back on the
+  // floor (the 11-02 set's rep 3 2.15 s after its lockout), and one the rack filter dropped isn't D51's: both
+  // listed below as info (D51, not done)
+  check(!gaps.length, `${path.basename(rel)} [${lift}]: no certain set the end closed misses a rep the intact set finished`
+    + ` before the data's end and the analysis found, restored or renamed either${gaps.length ? `; ${gaps.length}: ${gaps.slice(0, 5).join("; ")}` : ""}`);
+  if (unseen.length) console.log(`info  ${path.basename(rel)} [${lift}]: ${unseen.length} certain sets the end closed miss a finished rep`
+    + ` D51 can't see (the analysis hasn't found it yet, or the rack filter dropped it): ${unseen.slice(0, 4).join("; ")}`);
   check(again > 0 && !badAgain.length, `${path.basename(rel)} [${lift}]: ${again} re-analyses of sets the end closed (rename, restore), ${againCertain} certain,`
     + ` each the intact set's reps under that profile (${noRef} with none to compare: real reps)`
     + `${badAgain.length ? `; not: ${badAgain.length}, ${badAgain.slice(0, 4).join("; ")}` : ""}`);
@@ -412,6 +447,7 @@ console.log("-- a still the data's end makes (D50)");
     `the soft deadlift's trap is where the rows are: rep 5's pull at ${pull} s, rows ${soft.t[rows[0]].toFixed(3)} to ${soft.t[rows.at(-1)].toFixed(3)} s`);
   const intact = replayHoles(soft, "deadlift", [], { targets: [], live: false }).sets[0];
   const bad = [];
+  let trapRows = 0;
   for (const row of rows) {
     const tr = new SessionTracker({ liftFor: () => "deadlift", onSet: () => {} });
     for (let i = 0; i < row; i++) tr.push({ t: soft.t[i], ax: soft.ax[i], ay: soft.ay[i], az: soft.az[i], gx: soft.gx[i], gy: soft.gy[i], gz: soft.gz[i] });
@@ -427,10 +463,72 @@ console.log("-- a still the data's end makes (D50)");
     const s = replayHoles(soft, "deadlift", [[row, 1e9]], { targets: [], live: false }).sets.at(-1);
     // both halves must have run: no live analysis or no set at End would pass for want of a reading
     const endBad = res.error || !s || (!s.lossDoubt && s.velLoss > cap + 0.02);
+    // the trap itself, not only where the pull is (the wrapper session's D50 review, 12-21: the hitch 20 to
+    // 30 ms shorter leaves the pull inside these rows and no trap): judged as before D50 (openEnd false, the
+    // last samples on the part of their window they have), the set's samples hold a still that runs to
+    // the last sample; with the rule, none does
+    if (s) {
+      const sm = s.samples, n = sm.length;
+      const run = (openEnd) => analyze(sm.map((x) => x.t), magnitude(sm.map((x) => x.ax), sm.map((x) => x.ay), sm.map((x) => x.az)),
+        { ...SETTINGS, LIFT: "deadlift" }, imuOf(sm), openEnd);
+      const toEnd = (r) => !r.error && r.runs.some(([, e]) => e === n - 1);
+      if (toEnd(run(false))) {
+        trapRows++;
+        if (toEnd(run(true))) bad.push(`row ${row}: the still the data's end makes is there with the rule`);
+      }
+    }
     if (liveCues.length || endBad) bad.push(`row ${row}: live ${(lv.velLoss * 100).toFixed(1)}% "${lv.lossDoubt}" cues ${liveCues}; End ${s?.nReps} reps ${(s?.velLoss * 100).toFixed(1)}% "${s?.lossDoubt}"`);
+    // and stored, then restored: the record says its samples stop at the data's end (resume.js endsAtDataEnd),
+    // so the re-analysis keeps the rule (judged without it, rows 5330 and 5331 read the trap's 41.9% certain again)
+    if (s) {
+      const set = { ...JSON.parse(JSON.stringify(recordSets({ sets: [s], mark: 1 }, SET_FIELDS).sets[0])), samples: s.samples, tAbs: s.tAbs };
+      const { res: rr, reps: rp } = reanalyze(set, "deadlift");
+      const y = rp.length ? resummarize(rr.lift, rp, set, rr) : null;
+      if (!endsAtDataEnd(set, set.tAbs) || (y && !y.lossDoubt && y.velLoss > cap + 0.02)) {
+        bad.push(`row ${row}: restored ${rp.length} reps ${y ? `${(y.velLoss * 100).toFixed(1)}% "${y.lossDoubt}"` : ""} (ends at the data's end: ${endsAtDataEnd(set, set.tAbs)})`);
+      }
+    }
   }
-  check(!bad.length, `${path.basename(rel)} ending at rows ${rows[0]} to ${rows.at(-1)}: no live cue and no certain loss past the intact set's finished reps`
+  check(trapRows > 0, `the trap is there: judged as before D50, ${trapRows} of these rows end on a still the data's end makes`);
+  check(!bad.length, `${path.basename(rel)} ending at rows ${rows[0]} to ${rows.at(-1)}: no live cue and no certain loss past the intact set's finished reps, at End or restored`
     + `${bad.length ? `; ${bad.slice(0, 4).join("; ")}` : ""}`);
+}
+
+// ---- 8. a rep no still has anchored yet (D51) ----
+// A set closed by End keeps its anchored reps (closedSetReps), so a rep the lifter finished but no still had
+// anchored yet was dropped, and with the reps before it 2 s back the set read certain without it: the 10-16
+// 1844 phone set read 4 reps and 60% for 0.7 s after rep 5's lockout, the whole set 0% (rep 5 its best).
+// Unanchored, the rep's end runs on to the data's end and its ROM rides on drift (the 10-16 2131 squat's rep
+// 2, 0.64 m, reads past squat's 1.0 m rack cap as the data's end moves on), so the rule doubts any
+// unanchored rep after the set's last one that clears the set's rack floor. Every row from the rep's
+// lockout until a still anchors it, at End: the set includes the rep, or its loss is uncertain.
+console.log("-- a rep no still has anchored yet (D51)");
+for (const [rel, lift, k, cap, stride] of [
+  ["analysis/data/bar-2026-10-16-1844.csv", "phone", 4, null, 1],          // rep 5, the set's best
+  ["analysis/data/bar-squat-2026-10-16-2131.csv", "squat", 1, 1.0, 5],     // rep 2, read past the cap
+]) {
+  const r0 = await load(rel);
+  const intact = replayHoles(r0, lift, [], { targets: [], live: false }).sets[0];
+  const t1 = intact.tAbs[intact.reps[k].end];
+  let row = r0.t.findIndex((t) => t - r0.t[0] > t1);
+  const bad = [];
+  let n = 0, trap = 0, over = 0, anchored = false;
+  for (; row < r0.t.length && r0.t[row] - r0.t[0] < t1 + 3; row += stride) {
+    const s = replayHoles(r0, lift, [[row, 1e9]], { targets: [], live: false }).sets.at(-1);
+    if (s && s.nReps > k) { anchored = true; break; }       // a still anchored it: the band is over
+    n++;
+    const later = s ? s.analysis.reps.filter((r) => r.start > s.reps.at(-1).start && r.flags.includes("no end anchor")) : [];
+    if (later.length) trap++;
+    if (cap !== null && later.some((r) => r.rom > cap)) over++;
+    if (!s || !s.lossDoubt) bad.push(`row ${row}: ${s ? `${s.nReps} reps ${(s.velLoss * 100).toFixed(1)}% certain` : "no set"}`);
+  }
+  // the trap is real: the rows are after the rep's lockout, the analysis has the rep unanchored after the
+  // set's last one, a still anchors it in the end (and on the squat its ROM reads past the cap)
+  check(n >= 5 && anchored && trap === n && (cap === null || over > 0),
+    `${path.basename(rel)} [${lift}]: rep ${k + 1} ends at ${t1.toFixed(2)} s; ${n} rows to its anchor, ${trap} with it unanchored after the`
+    + ` set's last rep${cap !== null ? `, ${over} reading it past the ${cap} m cap` : ""}`);
+  check(!bad.length, `${path.basename(rel)} [${lift}]: no row until then reads a certain set without rep ${k + 1}`
+    + `${bad.length ? `; ${bad.length}: ${bad.slice(0, 4).join("; ")}` : ""}`);
 }
 
 console.log(`${pass} PASS, ${fail} FAIL`);

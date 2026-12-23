@@ -8,7 +8,7 @@ import { doubtWhy, gapsNear, gapText } from "./gaps.js";
 import { parseRecording, toCSV } from "./fileio.js";
 import { askPersist, putSession, getSession, listSessions, putSetSamples, getSetSamples, getSessionData, deleteSession,
   deleteSetSamples, importSessions, setIndices, COLS } from "./store.js";
-import { planRestore, nextSetIndex, recordSets, summaryCSV, SET_FIELDS } from "./resume.js";
+import { planRestore, nextSetIndex, recordSets, summaryCSV, SET_FIELDS, endsAtDataEnd } from "./resume.js";
 import { toExport, fromExport, planImport, importWrites } from "./export.js";
 import { fitProfile } from "./lv.js";
 import { fitCalibration, applyCalibration, applyPodCalibration, podCalibrationFor, podCalibrationProblem, podHex,
@@ -948,10 +948,10 @@ function fillSetCard(set) {
 // weight (D21). Fix the rest times around it and re-save under the new file name.
 // One set through the pipeline, with the profile its name asks for (D21: the sensor picks
 // for anything but squat / bench / deadlift / phone).
-function analyzeSet(s, name) {
+function analyzeSet(s, name, openEnd = false) {
   const named = name ? liftForExercise(name) : "free";
   const res = analyze(s.map((x) => x.t), magnitude(s.map((x) => x.ax), s.map((x) => x.ay), s.map((x) => x.az)),
-    { ...SETTINGS, LIFT: named }, imuOf(s));
+    { ...SETTINGS, LIFT: named }, imuOf(s), openEnd);   // openEnd: its samples stop at the data's end (D50)
   const used = res.error ? named : res.lift;
   return { res, used, reps: res.error ? [] : closedSetReps(res.reps, used) };   // a stored set: closed (D31)
 }
@@ -962,7 +962,7 @@ async function changeSetExercise(set, name) {
   const ses = session;
   name = name.trim();
   if (name) rememberExercise(name);
-  const { res, used, reps } = analyzeSet(set.samples, name);
+  const { res, used, reps } = analyzeSet(set.samples, name, endsAtDataEnd(set, set.tAbs));
   if (!reps.length) { showError("No reps with that lift setting; kept the old one."); fillSetCard(set); return; }
   const oldFile = set.file;
   const oldS = set.startT, oldE = set.endT;

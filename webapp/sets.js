@@ -90,12 +90,25 @@ export function lossDoubt(reps, hole = false, cut = false) {
   return cut ? "cut off" : "";
 }
 
+/** The analysis found a rep after the set's last one (D51, sets.py rep_after): one closedSetReps dropped
+ * because no still has anchored it yet. found: analyze()'s reps; reps: the set's. A motion under the set's
+ * rack floor (a rerack bump) doesn't count; the rack filter's too-big test doesn't apply, as an unanchored
+ * rep's ROM rides on drift until a still anchors it. */
+export function repAfter(found, reps, lift) {
+  if (!reps.length) return false;
+  const floor = Math.max(lift !== "phone" ? S.RACK_MIN_ROM : 0, S.RACK_FRAC * median(reps.map((r) => r.rom)));
+  const last = reps[reps.length - 1].start;
+  return found.some((r) => r.start > last && r.flags.includes("no end anchor") && r.rom >= floor);
+}
+
 /** The data ended before the set's end was seen (D49, sets.py cut_off): finish(), not SET_GAP of
- * quiet, closed it, and no still anchored any rep or the data stopped less than TRAIL after the last
- * rep's end (lastEndT, dataEndT: session times). */
-export function cutOff(byEnd, reps, lastEndT, dataEndT) {
+ * quiet, closed it, and no still anchored any rep, or the data stopped less than TRAIL after the last
+ * rep's end (lastEndT, dataEndT: session times), or the analysis (found) has a rep after the set's
+ * last one (repAfter, D51: a rep no still has anchored yet, finished or not). */
+export function cutOff(byEnd, reps, lastEndT, dataEndT, found = [], lift = null) {
   if (!byEnd) return false;
-  return reps.every((r) => r.flags.includes("no end anchor")) || dataEndT - lastEndT < S.TRAIL;
+  return reps.every((r) => r.flags.includes("no end anchor")) || dataEndT - lastEndT < S.TRAIL
+    || repAfter(found, reps, lift);
 }
 
 /** A hole outside the analyzed samples that decided where the set begins or ends (D47, sets.py
@@ -135,7 +148,8 @@ export function setSummary(lift, reps, tAbs, hole = false, cut = false, kept = "
  * outranks the end the same way a hole the tracker saw does (lossDoubt). */
 export function resummarize(lift, reps, set, res) {
   const known = typeof set.byEnd === "boolean" && Number.isFinite(set.dataEndT);
-  const cut = known ? cutOff(set.byEnd, reps, set.tAbs[reps[reps.length - 1].end], set.dataEndT) : set.lossDoubt === "cut off";
+  const cut = known ? cutOff(set.byEnd, reps, set.tAbs[reps[reps.length - 1].end], set.dataEndT, res.error ? [] : res.reps ?? [], lift)
+    : set.lossDoubt === "cut off";
   const kept = set.lossDoubt && set.lossDoubt !== "cut off" ? set.lossDoubt : "";
   return setSummary(lift, reps, set.tAbs, res.hole || kept === "data gap", cut, kept);
 }
@@ -268,6 +282,11 @@ export class SessionTracker {
     for (let i = 0; i < this.bufT.length; i++) if (this.bufT[i] >= from && this.bufT[i] < to) idx.push(i);
     const samples = idx.map((i) => this.buf[i]);
     const tAbs = idx.map((i) => this.bufT[i]);
+    // the samples stop at the data's end only if End closed it inside its trail (D50 follow-up, sets.py
+    // find_sets: the segment runs to the last sample). A set closed by quiet has a sample past its cut, the one
+    // arriving now, which push() buffers only after this (a dropout from inside the trail left the segment at
+    // the last one buffered: 4 reps for Python's 5, the D51 review); End after its trail has them buffered
+    const openEnd = byEnd && idx.length > 0 && idx[idx.length - 1] === this.bufT.length - 1;
     const { before, after } = this.outerSpans(from, to);   // the gaps that opened and closed it (D47)
     this.segStart = this.segLast = null;
     this.trim();
@@ -275,7 +294,7 @@ export class SessionTracker {
     let res;
     try {
       res = analyze(samples.map((x) => x.t), magnitude(samples.map((x) => x.ax), samples.map((x) => x.ay),
-        samples.map((x) => x.az)), { ...SETTINGS, LIFT: named }, imuOf(samples));
+        samples.map((x) => x.az)), { ...SETTINGS, LIFT: named }, imuOf(samples), openEnd);
     } catch (err) {
       // a bug must not lose the set: its raw samples go to the app like any drop (P2), flagged
       console.error(err);
@@ -287,7 +306,7 @@ export class SessionTracker {
     // plates, a bump, the sensor handled: not a set. Its samples go along so the app can keep them (P2)
     if (!reps.length) { this.onDrop({ samples, tAbs, lift, error: res.error ?? null }); return; }
     const hole = res.hole || outerHole(before, tAbs, after, res);
-    const cut = cutOff(byEnd, reps, tAbs[reps[reps.length - 1].end], this.now);
+    const cut = cutOff(byEnd, reps, tAbs[reps[reps.length - 1].end], this.now, res.reps, lift);
     // byEnd, dataEndT: how it was closed, stored with it so a re-analysis can ask D49 again (resummarize)
     const set = { ...setSummary(lift, reps, tAbs, hole, cut), byEnd, dataEndT: this.now, reps, samples, tAbs, analysis: res, index: this.sets.length };
     const prev = this.sets[this.sets.length - 1];

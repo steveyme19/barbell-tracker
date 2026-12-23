@@ -241,16 +241,22 @@ def rolling(y, n):
     return r.mean().to_numpy(), r.std().fillna(0).to_numpy()
 
 
-def find_still_runs(a_raw, g, fs, std_max=STILL_STD, dev_max=STILL_DEV):
-    """(start, end) sample indices of every still period at least MIN_STILL long."""
+def find_still_runs(a_raw, g, fs, std_max=STILL_STD, dev_max=STILL_DEV, open_end=True):
+    """(start, end) sample indices of every still period at least MIN_STILL long. open_end: the samples
+    stop where the data does (a live pass, a file, End inside a set's trail); False where more samples
+    exist past the last (a set closed by quiet, or by End after its trail: the tracker cut it there)."""
     n = int(STILL_WINDOW * fs)
     mean, std = rolling(a_raw, n)
     still = (std < std_max) & (np.abs(mean - g) < dev_max)
     # D50: at the data's end a sample isn't judged until its whole window is in. rolling() would judge it
     # on the part it has, and where the data stops on a slow start (a hitch, the bar just leaving the
     # floor) that part is quiet: a still that more data breaks. The start keeps its cut windows: the past
-    # they miss never arrives, and the first still is taken as rest anyway.
-    still[len(still) - (n - 1) // 2:] = False
+    # they miss never arrives, and the first still is taken as rest anyway. Only at the data's end: where
+    # the tracker cut a set closed by quiet, the samples past the cut exist and are quiet, and the cut
+    # windows are judged on them as before D50 (a trail still of under ~0.45 s would go, and the last rep
+    # with its anchor: D50 follow-up, 12-21)
+    if open_end:
+        still[len(still) - (n - 1) // 2:] = False
     runs, i = [], 0
     while i < len(still):
         if still[i]:
@@ -1163,31 +1169,32 @@ def lift_for_exercise(exercise):
     return "machine"
 
 
-def analyze(t, a_raw, lift=LIFT, acc=None, gyro=None):
+def analyze(t, a_raw, lift=LIFT, acc=None, gyro=None, open_end=True):
     """The whole per-set pipeline (same as analyze() in webapp/reps.js). t in seconds
     (any start), a_raw = vertical signal in m/s^2 incl. gravity. lift = the profile the
     name or picker gave (choose_lift() has the last word). acc, gyro: n x 3 arrays, for
-    telling a machine from a free weight (D21); without them the name decides. Raises
-    ValueError if there's no still period to anchor on."""
+    telling a machine from a free weight (D21); without them the name decides. open_end: the
+    samples stop where the data does (find_still_runs, D50). Raises ValueError if there's no
+    still period to anchor on."""
     t = t - t[0]
     fs = 1 / np.median(np.diff(t))
 
     # Gravity: rough guess from the first 0.3 s, then refine using every still period.
     g = np.median(a_raw[t < 0.3])
-    runs = find_still_runs(a_raw, g, fs)
+    runs = find_still_runs(a_raw, g, fs, open_end=open_end)
     if not runs:
         raise ValueError("No still periods found. Start and end the recording with the phone still.")
     g = np.mean(np.concatenate([a_raw[s:e + 1] for s, e in runs]))
-    runs = find_still_runs(a_raw, g, fs)
+    runs = find_still_runs(a_raw, g, fs, open_end=open_end)
     # Noise-matched limits (D20). Only when they're tighter than the defaults (a sensor on
     # a stack or a bar, not a hand), then gravity again from the stills that survive them.
     std_max, dev_max, noise = still_limits(a_raw, fs, runs)
     if std_max < STILL_STD or dev_max < STILL_DEV:
-        runs = find_still_runs(a_raw, g, fs, std_max, dev_max)
+        runs = find_still_runs(a_raw, g, fs, std_max, dev_max, open_end)
         if not runs:
             raise ValueError("No still periods found. Start and end the recording with the phone still.")
         g = np.mean(np.concatenate([a_raw[s:e + 1] for s, e in runs]))
-        runs = find_still_runs(a_raw, g, fs, std_max, dev_max)
+        runs = find_still_runs(a_raw, g, fs, std_max, dev_max, open_end)
         if not runs:
             raise ValueError("No still periods found. Start and end the recording with the phone still.")
     a = a_raw - g
