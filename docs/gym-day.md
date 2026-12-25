@@ -12,9 +12,10 @@ together on record:** the 12-19 APK was only checked over DevTools (no pod), and
 checks (11-07) ran on older builds of both. The home check below is their first run together. On
 the phone the 10-31 and 11-02 sets were last replayed on 11-03's build (8 / 6 / 3 / 5 / 10 reps, both
 deadlift sets 3); since then the node suite (parity, stopcue) checks the same code, but no one has
-replayed them on the phone. Nothing on this build has been to a gym. An APK with D50 (1154c47, same
-pod protocol, so the same pair) was built 12-20 and is waiting for the Pixel on USB: install it with
-`adb install -r` (keeps the stored sessions) before the gym, then replay.
+replayed them on the phone. Nothing on this build has been to a gym. An APK from 4a79eea (D50 and
+D51, same pod protocol, so the same pair) was built 12-25 and is waiting for the Pixel on USB: install
+it with `adb install -r` (keeps the stored sessions) before the gym, then replay. Don't install the
+12-20 one (1154c47): D51 superseded it.
 
 ## Before leaving
 
