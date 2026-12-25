@@ -49,7 +49,8 @@ export const STALE_WHY = "listed twice under one index by an older app: its raw 
  * or by the end after its trail, had samples past its cut; a record from before D49 (no byEnd, dataEndT)
  * can't say and is read as one of those, as every set was before D50. tAbs: the set's sample times. */
 export function endsAtDataEnd(rec, tAbs) {
-  return rec.byEnd === true && Number.isFinite(rec.dataEndT) && tAbs.length > 0 && tAbs[tAbs.length - 1] >= rec.dataEndT;
+  // tAbs may be missing on a set no store row came with: then it can't say, as before D49
+  return rec.byEnd === true && Number.isFinite(rec.dataEndT) && (tAbs?.length ?? 0) > 0 && tAbs[tAbs.length - 1] >= rec.dataEndT;
 }
 
 export function planRestore(summaries, raws, analyzeSet, mark = 0) {
