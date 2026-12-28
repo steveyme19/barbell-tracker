@@ -158,8 +158,9 @@ integrated velocity, so there's no chicken-and-egg problem.
   they miss never arrives, and the first still is taken as the rest anyway. Only where the
   samples stop at the data's end (`open_end`): a live pass, a file, a set End closed inside
   its trail. Where the tracker cut a set closed by 15 s of quiet (or by End after its trail)
-  the samples past the cut exist and are quiet, and the cut windows are judged as before
-  D50: a short trail still there would go, and the last rep with its anchor.
+  the samples past the cut exist and are quiet, so the cut windows are judged as before D50,
+  on the part of their window inside the cut, which those samples would only confirm. Clipped
+  there, a short trail still would go, and the last rep with its anchor.
 - **Hand-held pauses wiggle more than a phone on a table.** The phone version uses a
   0.15 m/s² wiggle limit. The bar will probably allow tighter.
 - **Long sets break the coasting check.** After 10+ s without a pause, drift alone can

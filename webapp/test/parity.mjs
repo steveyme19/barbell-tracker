@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { parseRecording } from "../fileio.js";
 import { analyze, magnitude, liftFromName, SETTINGS, findStillRuns } from "../reps.js";
-import { SessionTracker, formatTime, dropRackMoves, closedSetReps } from "../sets.js";
+import { SessionTracker, formatTime, dropRackMoves, closedSetReps, repAfter } from "../sets.js";
 import { recordSets, SET_FIELDS, endsAtDataEnd } from "../resume.js";
 import { fitProfile } from "../lv.js";
 import { fitCalibration } from "../calib.js";
@@ -784,6 +784,46 @@ print(json.dumps([[len(reps.find_still_runs(tail(q), G, fs)) for q in (q0 - 1, q
     .map((w) => `${w.fs} Hz (n ${w.n}, q0 ${w.q0}, cut ${w.q0cut}): JS ${JSON.stringify(js[want.indexOf(w)])} Python ${JSON.stringify(py[want.indexOf(w)])}, want [0,1,0,1]`);
   if (bad.length) { failures++; console.log(`FAIL still width at the data's end (D50):\n  ${bad.join("\n  ")}`); }
   else console.log(`PASS still width at the data's end (D50): ${want.map((w) => `${w.fs} Hz n ${w.n} q0 ${w.q0} (cut by the tracker ${w.q0cut})`).join(", ")}, JS and Python`);
+}
+
+// ---- D51's rule itself: which later rep doubts a set End closed (12-27) ----
+// rep_after / repAfter on hand-built reps, JS and Python against the answer. The recordings pin the rule where
+// it fires; they don't pin its two limits, which only keep doubt away (the wrapper session's D51 review: with
+// either gone in both languages every other check passed). The floor is the set's rack floor, the larger of
+// RACK_MIN_ROM (0 for phone) and RACK_FRAC x the median ROM of the set's reps: a rerack bump over 0.12 m but
+// under half the set's reps isn't one more rep. And only a rep no still has anchored ("no end anchor") counts:
+// an anchored one past the set's last was judged with its trail, and the rack filter dropped it.
+{
+  const rep = (start, rom, flags = []) => ({ start, rom, flags });
+  const three = (rom) => [rep(0, rom), rep(100, rom), rep(200, rom)];
+  const after = (rom, flags = ["no end anchor"], start = 300) => rep(start, rom, flags);
+  const CASES = [   // [what, kept reps, the reps analyze() found after them, lift, the answer]
+    ["an unanchored rep over the floor (0.25 m: half of 0.50)", three(0.5), [after(0.30)], "squat", true],
+    ["one at the floor", three(0.5), [after(0.25)], "squat", true],
+    ["a rerack bump: over RACK_MIN_ROM, under half the set's median", three(0.5), [after(0.20)], "squat", false],
+    ["the same rep over the floor, but a still anchored it", three(0.5), [after(0.30, [])], "squat", false],
+    ["anchored, with another flag", three(0.5), [after(0.30, ["data gap"])], "squat", false],
+    ["unanchored with another flag too", three(0.5), [after(0.30, ["data gap", "no end anchor"])], "squat", true],
+    ["not after the set's last rep (its start)", three(0.5), [after(0.30, ["no end anchor"], 200)], "squat", false],
+    ["an even count: the median between (0.40, 0.60: floor 0.25), over", [rep(0, 0.4), rep(100, 0.6)], [after(0.26)], "squat", true],
+    ["an even count, under", [rep(0, 0.4), rep(100, 0.6)], [after(0.24)], "squat", false],
+    ["short reps: RACK_MIN_ROM over half the median (0.12 m), under it", three(0.2), [after(0.11)], "squat", false],
+    ["short reps, over RACK_MIN_ROM", three(0.2), [after(0.13)], "squat", true],
+    ["short reps on a phone test (no RACK_MIN_ROM: floor 0.10)", three(0.2), [after(0.11)], "phone", true],
+    ["no lift given: a bar's floor", three(0.2), [after(0.11)], null, false],
+    ["the anchored rep first, an unanchored one under the floor next", three(0.5), [after(0.4, []), after(0.2, ["no end anchor"], 400)], "squat", false],
+    ["no reps kept", [], [after(0.30)], "squat", false],
+  ];
+  const py = JSON.parse(execFileSync(PYTHON, ["-c", `
+import json, sys, sets as S
+print(json.dumps([bool(S.rep_after(kept + found, kept, lift)) for _, kept, found, lift, _ in json.load(sys.stdin)]))
+`], { cwd: path.join(ROOT, "analysis"), encoding: "utf8", input: JSON.stringify(CASES) }));
+  const wrong = CASES.flatMap(([what, kept, found, lift, want], k) => {
+    const js = repAfter([...kept, ...found], kept, lift);
+    return js === want && py[k] === want ? [] : [`${what}: JS ${js}, Python ${py[k]}, want ${want}`];
+  });
+  if (wrong.length) { failures++; console.log(`FAIL D51's rule on hand-built reps (the rack floor, the anchor):\n  ${wrong.join("\n  ")}`); }
+  else console.log(`PASS D51's rule on hand-built reps: ${CASES.length} cases, the rack floor (RACK_MIN_ROM, RACK_FRAC x median) and only a rep no still has anchored, JS and Python`);
 }
 
 // ---- the clip at a set closed by quiet (D50 follow-up, 12-21) ----

@@ -479,7 +479,7 @@ console.log("-- a still the data's end makes (D50)");
     }
     if (liveCues.length || endBad) bad.push(`row ${row}: live ${(lv.velLoss * 100).toFixed(1)}% "${lv.lossDoubt}" cues ${liveCues}; End ${s?.nReps} reps ${(s?.velLoss * 100).toFixed(1)}% "${s?.lossDoubt}"`);
     // and stored, then restored: the record says its samples stop at the data's end (resume.js endsAtDataEnd),
-    // so the re-analysis keeps the rule (judged without it, rows 5330 and 5331 read the trap's 41.9% certain again)
+    // so the re-analysis keeps the rule (judged without it, rows 5330 to 5333 read the trap's 41.9% certain again)
     if (s) {
       const set = { ...JSON.parse(JSON.stringify(recordSets({ sets: [s], mark: 1 }, SET_FIELDS).sets[0])), samples: s.samples, tAbs: s.tAbs };
       const { res: rr, reps: rp } = reanalyze(set, "deadlift");

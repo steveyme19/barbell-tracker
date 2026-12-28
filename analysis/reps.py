@@ -252,9 +252,10 @@ def find_still_runs(a_raw, g, fs, std_max=STILL_STD, dev_max=STILL_DEV, open_end
     # on the part it has, and where the data stops on a slow start (a hitch, the bar just leaving the
     # floor) that part is quiet: a still that more data breaks. The start keeps its cut windows: the past
     # they miss never arrives, and the first still is taken as rest anyway. Only at the data's end: where
-    # the tracker cut a set closed by quiet, the samples past the cut exist and are quiet, and the cut
-    # windows are judged on them as before D50 (a trail still of under ~0.45 s would go, and the last rep
-    # with its anchor: D50 follow-up, 12-21)
+    # the tracker cut a set closed by quiet, the samples past the cut exist and are quiet, so the cut
+    # windows are judged as before D50, on the part of the window inside the cut, which those quiet
+    # samples would only confirm. Clipped there, a trail still of under ~0.45 s would go, and the last rep
+    # with its anchor (D50 follow-up, 12-21)
     if open_end:
         still[len(still) - (n - 1) // 2:] = False
     runs, i = [], 0

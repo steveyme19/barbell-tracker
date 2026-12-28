@@ -1786,7 +1786,7 @@ the most 3.0 s. At End, for the ~0.1 s after a set's last still would have appea
 - Tests: `parity.mjs`'s width pin also checks that with `open_end` off the cut window is judged as before
   (a still one sample early); the review's set closed by quiet reads 5 reps and certain in both languages
   (4 with the clip). `stopcue.mjs` section 7 stores and restores each row's End set through the record:
-  no certain loss over the intact set's finished reps (judged without the rule, rows 5330 and 5331 read
+  no certain loss over the intact set's finished reps (judged without the rule, rows 5330 to 5333 read
   the trap's 41.9% certain again). Forcing `openEnd` true in `closeSegment`, or `open_end` in `find_sets`,
   fails the set closed by quiet (4 reps against the other language's 5); `endsAtDataEnd` always false
   fails section 7's restore. After the D51 review (12-23) the same set runs two more ways in `parity.mjs`:
@@ -1860,7 +1860,11 @@ the most 3.0 s. At End, for the ~0.1 s after a set's last still would have appea
   (every 5th row): each row until a still anchors the rep is doubted, and the trap must be there (an unanchored later rep at
   every row; over the cap on the squat). Removing `repAfter` from `cutOff` fails 8 parity checks (JS
   against Python, and the pins) and 8 in `stopcue`; removing `rep_after` from `cut_off` fails the same 8
-  in parity.
+  in parity. The rule's two limits only keep doubt away, and no recording pinned them (the wrapper
+  session's D51 review, 12-27: with the floor cut to `RACK_MIN_ROM` or the anchor clause gone, in both
+  languages, every check passed). `parity.mjs` now runs `repAfter` and `rep_after` on 15 hand-built
+  cases (the floor at, over and under, an even count's median, short reps on a bar and a phone, no lift,
+  an anchored rep, a later rep not after the last). Either limit cut in either language fails it.
 
 ## Proposed (say yes or no)
 
